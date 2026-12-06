@@ -4,6 +4,7 @@ use crate::model::{self, CardDrag, DropAction, Tile};
 const TILE_WIDTH: f32 = 320.;
 const GAP: f32 = 8.;
 const GRID_INSET: f32 = 18.;
+const ADD_SIZE: f32 = 56.;
 
 impl Editor {
     // GPUI adds the Windows frame outside this two-column client area.
@@ -412,6 +413,9 @@ impl Editor {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(GRID_INSET))
+                    // Let the last row scroll clear of the floating buttons
+                    // without reserving a footer or changing the grid width.
+                    .pb(px(GRID_INSET + ADD_SIZE + GAP))
                     .when(self.current_group.is_none(), |x| x.pt(px(GRID_INSET)))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
@@ -446,14 +450,15 @@ impl Editor {
                     })
                     .child(cards),
             )
+            .child(scrollbar("grid-scrollbar", &self.grid_scroll))
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
                     row()
                         .id("settings")
                         .absolute()
-                        .left(px(18.))
-                        .bottom(px(18.))
+                        .left(px(GRID_INSET))
+                        .bottom(px(GRID_INSET))
                         .occlude()
                         .size(px(40.))
                         .justify_center()
@@ -467,10 +472,10 @@ impl Editor {
                 .child(
                     action("add", c)
                         .absolute()
-                        .bottom(px(18.))
-                        .right(px(18.))
+                        .bottom(px(GRID_INSET))
+                        .right(px(GRID_INSET))
                         .occlude()
-                        .size(px(56.))
+                        .size(px(ADD_SIZE))
                         .rounded_full()
                         .shadow_md()
                         .tooltip(move |w, cx| Tooltip::new(add_tip).build(w, cx))
@@ -537,11 +542,13 @@ impl Editor {
                             ),
                     ),
             ),
-            Popup::Move => {
+            Popup::Move(scroll) => {
                 let mut list = col()
                     .id("choices")
                     .max_h(px(280.))
                     .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .pr(px(18.))
                     .gap_1()
                     .child(
                         button("none", c)
@@ -564,7 +571,12 @@ impl Editor {
                 overlay.child(
                     surface
                         .child(title(self.l("Move to group", "그룹 이동")))
-                        .child(list)
+                        .child(
+                            col()
+                                .relative()
+                                .child(list)
+                                .child(scrollbar("choices-scrollbar", scroll)),
+                        )
                         .child(
                             button("cancel", c)
                                 .child(self.l("Cancel", "취소"))
@@ -645,7 +657,7 @@ impl Editor {
                                     .child(icon("\u{e8b7}"))
                                     .child(self.l("Move to group", "그룹 이동"))
                                     .on_click(cx.listener(|s, _, _, cx| {
-                                        s.popup = Some(Popup::Move);
+                                        s.popup = Some(Popup::Move(ScrollHandle::new()));
                                         cx.notify();
                                     })),
                             )

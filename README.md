@@ -17,11 +17,17 @@ Delete Newline applies ordered regular expressions in Rust to text. Select text 
 7. 그룹을 우클릭해 **그룹 해제**를 선택하면 프로필과 단축키가 유지됩니다. **그룹 삭제**를 선택하면 그룹 안의 프로필과 단축키도 삭제됩니다.
 8. 편집 창을 닫아도 트레이에서 단축키가 작동합니다. 완전히 종료하려면 트레이 메뉴의 종료를 사용합니다.
 
+**트레이에서 시작**은 기본적으로 꺼져 있습니다. 이전 설정이 켜져 있어도 시작 메뉴에서 Delete Newline을 열면 편집기가 나타납니다. Windows 로그인 자동 실행과 인자 없는 실행은 저장한 설정을 따릅니다.
+
+프로필 목록, 그룹, 설정, 편집 화면과 그룹 이동 목록에서 내용이 화면보다 길면 오른쪽에 스크롤 막대가 표시됩니다. 마우스 휠을 사용하거나 막대를 끌어서 이동할 수 있습니다.
+
 ## Profiles and rules
 
 Use **+** in the lower right to create a profile. Double-click a profile to edit its name, description, shortcut, rules and test input. Drag rules to reorder them. Drag profiles to the center of a card to create or join a group. A highlighted card shows the destination. A vertical line between cards or along an edge shows where a drop will reorder them. Drag a whole group or a mixed selection to move it without changing membership. Inside a group, dragging reorders members. Hold near the top or bottom of a long list to scroll, or press Esc to cancel a drag. Click a group to open it and use the pencil to rename it. Inside a group, right-click one or more selected profiles and choose **Remove from group** to keep them as ungrouped profiles or **Delete** to delete them after confirmation. Ungrouping preserves every rule and shortcut. Each profile belongs to at most one group. Applying a profile runs only its own rules.
 
 The main grid wraps fixed-width cards as the window changes size. Ctrl-click toggles profiles and groups. Shift-click selects a range in visible order and Ctrl+Shift-click adds that range. Right-click a selected card or press Delete to remove the selection after confirmation. **Delete group** also removes its profiles and shortcuts. **Ungroup** keeps them, as does the existing MCP tool `delete_regex_group`.
+
+When content overflows, drag the scrollbar on the right or use the mouse wheel. The Start menu opens or restores the editor. Sign-in and launches without arguments honor **Start in the tray**, which defaults to off.
 
 On first use, the starter profile replaces `[\r\n]+` with a single space. An explicitly empty profile list stays empty after restart. The editor follows the Windows language preference on first launch, supports English and Korean and offers system, light and dark themes.
 

@@ -1,35 +1,130 @@
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowPos, ShowWindow,
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::ScreenToClient,
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, HTBOTTOM,
+            HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTSIZEFIRST, HTSIZELAST,
+            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCDESTROY, WM_NCHITTEST,
+            WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WS_EX_TOPMOST, WS_MAXIMIZE,
+            WS_MINIMIZE, WS_THICKFRAME,
+        },
+    },
 };
 
-fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
         _ => None,
     }
 }
 
+// The visible sides and bottom of a standard DWM frame can be just one or
+// two physical pixels wide. Keep the native title bar and extend these three
+// resize targets a short distance into the client area, in logical pixels.
+fn resize_target(native: u32, point: POINT, client: RECT, dpi: u32) -> u32 {
+    let grip = ((6 * dpi + 48) / 96) as i32;
+    let left = point.x < grip;
+    let right = point.x >= client.right - grip;
+    let bottom = point.y >= client.bottom - grip;
+    match (left, right, bottom) {
+        (true, _, true) => HTBOTTOMLEFT,
+        (_, true, true) => HTBOTTOMRIGHT,
+        (_, _, true) => HTBOTTOM,
+        (true, _, _) => HTLEFT,
+        (_, true, _) => HTRIGHT,
+        _ => native,
+    }
+}
+
+fn screen_point(lparam: LPARAM) -> POINT {
+    // Coordinates on a monitor left of or above the primary display are signed.
+    POINT {
+        x: lparam as i16 as i32,
+        y: (lparam >> 16) as i16 as i32,
+    }
+}
+
+unsafe extern "system" fn resize_frame(
+    h: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: installed only on this thread's editor HWND. No Rust pointer
+    // survives a call into the native move/size loop, which can re-enter us.
+    unsafe {
+        match msg {
+            WM_NCHITTEST => {
+                let native = DefSubclassProc(h, msg, wp, lp);
+                if !matches!(native as u32, HTCLIENT | HTLEFT | HTRIGHT | HTBOTTOM) {
+                    return native;
+                }
+                let style = GetWindowLongW(h, GWL_STYLE) as u32;
+                if style & (WS_THICKFRAME | WS_MAXIMIZE | WS_MINIMIZE) != WS_THICKFRAME {
+                    return native;
+                }
+                let mut point = screen_point(lp);
+                let mut client = RECT::default();
+                if ScreenToClient(h, &mut point) == 0 || GetClientRect(h, &mut client) == 0 {
+                    return native;
+                }
+                return resize_target(native as u32, point, client, GetDpiForWindow(h)) as LRESULT;
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP
+                if (HTSIZEFIRST..=HTSIZELAST).contains(&(wp as u32)) =>
+            {
+                // GPUI also forwards non-client presses to the cards. Give
+                // Windows exclusive ownership of the native resize gesture.
+                return DefWindowProcW(h, msg, wp, lp);
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(h, Some(resize_frame), id);
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+}
+
+pub fn install_resize_frame(window: &Window) {
+    if let Some(h) = hwnd(window) {
+        // If subclassing is unavailable, the native frame remains usable.
+        unsafe {
+            SetWindowSubclass(h, Some(resize_frame), 1, 0);
+        }
+    }
+}
+
+fn set_topmost(h: HWND, enabled: bool) {
+    // The handle belongs to this live GPUI window on its UI thread.
+    unsafe {
+        SetWindowPos(
+            h,
+            if enabled {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub fn topmost(window: &Window, enabled: bool) {
     if let Some(h) = hwnd(window) {
-        // The handle belongs to this live GPUI window on its UI thread.
-        unsafe {
-            SetWindowPos(
-                h,
-                if enabled {
-                    HWND_TOPMOST
-                } else {
-                    HWND_NOTOPMOST
-                },
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
+        set_topmost(h, enabled);
     }
 }
 
@@ -39,9 +134,18 @@ pub fn activate(window: &Window) {
             if IsIconic(h) != 0 {
                 ShowWindow(h, SW_RESTORE);
             }
+            // Only an explicit Open reaches this path. Windows may restore
+            // the editor behind another window and deny keyboard focus.
+            // In that case raise it to the front of the normal window band
+            // without injecting input or changing an existing topmost flag.
+            if SetForegroundWindow(h) == 0
+                && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+            {
+                set_topmost(h, true);
+                set_topmost(h, false);
+            }
         }
     }
-    window.activate_window();
 }
 
 // The recorder is scoped to our focused GPUI window. Use Windows virtual
@@ -95,6 +199,60 @@ pub fn virtual_key(key: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_grip_scales_without_covering_the_title_bar_or_controls() {
+        for (dpi, grip) in [(96, 6), (120, 8), (144, 9), (168, 11), (192, 12)] {
+            let w = 684 * dpi as i32 / 96;
+            let h = 540 * dpi as i32 / 96;
+            let bounds = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            let hit = |x, y| resize_target(HTCLIENT, POINT { x, y }, bounds, dpi);
+            assert_eq!(hit(grip - 1, h / 2), HTLEFT);
+            assert_eq!(hit(w - grip, h / 2), HTRIGHT);
+            assert_eq!(hit(w / 2, h - grip), HTBOTTOM);
+            assert_eq!(hit(grip - 1, h - grip), HTBOTTOMLEFT);
+            assert_eq!(hit(w - grip, h - grip), HTBOTTOMRIGHT);
+            assert_eq!(hit(grip, h - grip - 1), HTCLIENT);
+            assert_eq!(hit(w - grip - 1, h - grip - 1), HTCLIENT);
+            assert_eq!(hit(w / 2, 0), HTCLIENT); // below the native caption
+            assert_eq!(hit(18, h - 18), HTCLIENT);
+            assert_eq!(hit(w - 18, h - 18), HTCLIENT);
+        }
+    }
+
+    #[test]
+    fn native_and_extended_bottom_corner_targets_meet() {
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 1026,
+            bottom: 810,
+        };
+        for (native, x, y, expected) in [
+            (HTLEFT, -1, 805, HTBOTTOMLEFT),
+            (HTRIGHT, 1026, 805, HTBOTTOMRIGHT),
+            (HTBOTTOM, 2, 810, HTBOTTOMLEFT),
+            (HTBOTTOM, 1025, 810, HTBOTTOMRIGHT),
+            (HTBOTTOM, 500, 810, HTBOTTOM),
+        ] {
+            assert_eq!(resize_target(native, POINT { x, y }, client, 144), expected);
+        }
+    }
+
+    #[test]
+    fn hit_test_points_preserve_negative_monitor_coordinates() {
+        for (x, y) in [(-1280i16, -240i16), (-3, 400), (1500, -1), (0, 0)] {
+            let packed = ((y as u16 as u32) << 16) | x as u16 as u32;
+            let point = screen_point(packed as LPARAM);
+            assert_eq!((point.x, point.y), (i32::from(x), i32::from(y)));
+        }
+    }
+
     #[test]
     fn preserves_shortcut_virtual_keys() {
         assert_eq!(virtual_key("f1"), Some(112));

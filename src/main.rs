@@ -38,7 +38,7 @@ enum Page {
 
 enum Popup {
     Group { id: String, name: Field },
-    Move,
+    Move(ScrollHandle),
     Context(Point<Pixels>),
 }
 
@@ -113,6 +113,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Cx,
     ) -> Self {
+        platform::install_resize_frame(window);
         let root = cx.focus_handle();
         window.focus(&root);
         let recorder = cx.focus_handle();
@@ -210,6 +211,9 @@ impl Editor {
         theme.font_family = "Segoe UI".into();
         theme.font_size = px(14.);
         theme.radius = px(6.);
+        let dark = theme.mode.is_dark();
+        theme.scrollbar_thumb = rgb(if dark { 0x858585 } else { 0x808080 }).into();
+        theme.scrollbar_thumb_hover = rgb(if dark { 0xb4b4b4 } else { 0x575757 }).into();
     }
 
     fn message(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Cx) {
@@ -240,6 +244,7 @@ impl Editor {
                     || settings.port != self.settings.port
                     || settings.mcp != self.settings.mcp;
                 let theme_changed = first || settings.theme != self.settings.theme;
+                let topmost_changed = settings.top != self.settings.top;
                 let old_index = self
                     .form
                     .as_ref()
@@ -259,7 +264,9 @@ impl Editor {
                 if theme_changed {
                     self.apply_theme(w, cx);
                 }
-                platform::topmost(w, self.settings.top);
+                if topmost_changed {
+                    platform::topmost(w, self.settings.top);
+                }
                 if port_changed {
                     self.reset_port(w, cx);
                 }

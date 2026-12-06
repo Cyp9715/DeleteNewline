@@ -20,7 +20,7 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="Shortcut" Guid="5FC89419-E9C9-44ED-A4BD-241B71C55C93">
-        <Shortcut Id="StartMenu" Name="Delete Newline" Target="[#HostExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <Shortcut Id="StartMenu" Name="Delete Newline" Target="[#HostExe]" Arguments="--show" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
         <RegistryValue Root="HKCU" Key="Software\CypSoft\DeleteNewline\Installer" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveVendor" Directory="CypFolder" On="uninstall" />
       </Component>

@@ -4,10 +4,11 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap11="http://schemas.microsoft.com/appx/manifest/uap/windows10/11"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
 
-  IgnorableNamespaces="uap rescap desktop">
+  IgnorableNamespaces="uap uap11 rescap desktop">
 
   <Identity
     Publisher="CN=0EB9F685-7CC3-4B9F-8F3E-BA45BA39030A"
@@ -32,6 +33,7 @@
   <Applications>  
     <Application Id="App"
       Executable="DeleteNewline.exe"
+      uap11:Parameters="--show"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Delete Newline"
@@ -44,7 +46,7 @@
       </uap:VisualElements>
 	
         <Extensions>
-          <desktop:Extension Category="windows.startupTask">
+          <desktop:Extension Category="windows.startupTask" uap11:Parameters="--startup">
             <desktop:StartupTask
                 TaskId="DeleteNewlineStartupTask"
                 Enabled="false"

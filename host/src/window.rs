@@ -103,8 +103,12 @@ impl Window {
             let instance = Instance(lock);
             if exists {
                 for _ in 0..30 {
-                    let hwnd = FindWindowW(null(), title.as_ptr());
+                    let hwnd = FindWindowW(w!("CypSoft.DeleteNewline.Host"), title.as_ptr());
                     if !hwnd.is_null() {
+                        let mut pid = 0;
+                        if GetWindowThreadProcessId(hwnd, &mut pid) != 0 {
+                            AllowSetForegroundWindow(pid);
+                        }
                         PostMessageW(hwnd, OPEN, 0, 0);
                         break;
                     }

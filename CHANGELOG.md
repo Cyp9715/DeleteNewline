@@ -2,6 +2,10 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Show draggable scrollbars for overflowing profile lists, group lists, settings and editors. Keep two columns at minimum width.
+- Widen the native side and bottom resize targets with DPI scaling. Preserve window stacking when refreshing settings during a resize.
+- Open or restore the editor from the Start menu even when the saved login preference starts the app in the tray.
+
 - Drop profiles onto one another to create a group, or onto a collapsed group to add them. Move several profiles in one operation. Remove the search and group creation controls.
 - Reorder whole groups, empty groups and mixed selections by dragging. Show an insertion line for sorting and highlight the card for grouping. Persist group positions without changing profile indices when moving just a group. Scroll at the edges during a drag.
 - Use short Import and Export labels. Keep the port and toggle visible on narrow settings pages. Enable the loopback MCP server by default and preserve existing preferences.

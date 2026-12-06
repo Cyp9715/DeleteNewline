@@ -1,6 +1,11 @@
 use super::*;
 use gpui::prelude::FluentBuilder;
-use gpui_component::{ActiveTheme, input::Input, tooltip::Tooltip};
+use gpui_component::{
+    ActiveTheme,
+    input::Input,
+    scroll::{Scrollbar, ScrollbarShow},
+    tooltip::Tooltip,
+};
 
 mod forms;
 mod library;
@@ -48,6 +53,21 @@ fn row() -> Div {
 }
 fn col() -> Div {
     div().flex().flex_col()
+}
+// The component paints an 8 px thumb centered in a 16 px track. Place the
+// track over the existing gutter so the thumb ends 6 px from the resize edge.
+fn scrollbar(id: &'static str, handle: &ScrollHandle) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .right(px(2.))
+        .w(px(16.))
+        .h_full()
+        .child(
+            Scrollbar::vertical(handle)
+                .id(id)
+                .scrollbar_show(ScrollbarShow::Always),
+        )
 }
 fn flex() -> Div {
     div().flex_1().min_w_0()
@@ -298,7 +318,14 @@ impl Render for Editor {
             } else if let Some(f) = &self.form {
                 content = content.child(self.details(f, c, cx));
             }
-            body = body.child(content);
+            body = body.child(
+                col()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .child(scrollbar("content-scrollbar", &self.scroll)),
+            );
         }
         row()
             .relative()

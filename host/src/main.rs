@@ -48,12 +48,13 @@ fn start() -> Result<i32> {
     if list || args.iter().any(|a| a == "--transform") {
         return Ok(agent::run(&dir.join("Settings.json"), list));
     }
-    desktop::run(&dir, isolated.is_some())?;
+    let show = args.iter().any(|a| a == "--show") && !args.iter().any(|a| a == "--startup");
+    desktop::run(&dir, isolated.is_some(), show)?;
     Ok(0)
 }
 
 fn main() -> ExitCode {
-    let gui = env::args_os().len() == 1;
+    let gui = env::args_os().skip(1).all(|a| a == "--show");
     unsafe {
         let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
         let result = start();

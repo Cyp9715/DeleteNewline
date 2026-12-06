@@ -140,14 +140,15 @@ impl Host {
             }))
         }
     }
-    fn show(&mut self) -> Result<()> {
-        if self.editor.is_some() {
-            self.send(json!({"kind":"activate"}));
-            return Ok(());
+    fn show(&mut self, explicit: bool) -> Result<()> {
+        if self.editor.is_none() {
+            self.epoch += 1;
+            self.editor = Some(Editor::open(self.bus.clone(), self.epoch)?);
+            self.state(None);
         }
-        self.epoch += 1;
-        self.editor = Some(Editor::open(self.bus.clone(), self.epoch)?);
-        self.state(None);
+        if explicit && let Some(editor) = &self.editor {
+            editor.activate();
+        }
         Ok(())
     }
     fn preview(&self, a: &Value) -> Result<()> {
@@ -296,7 +297,7 @@ impl Host {
                     self.event(event)
                 }
             }
-            window::OPEN => self.show()?,
+            window::OPEN => self.show(true)?,
             WM_ENDSESSION if msg.wParam != 0 => {
                 self.editor = None;
                 self.exit();
@@ -331,10 +332,10 @@ impl Host {
             window::SHELL_READY => {
                 self.window.install_icon();
             }
-            window::TRAY if msg.lParam as u32 == WM_LBUTTONDBLCLK => self.show()?,
+            window::TRAY if msg.lParam as u32 == WM_LBUTTONDBLCLK => self.show(true)?,
             window::TRAY if msg.lParam as u32 == WM_RBUTTONUP => {
                 match self.window.menu(&self.settings) {
-                    1 => self.show()?,
+                    1 => self.show(true)?,
                     action @ (2 | 3) => {
                         let mut next = (*self.settings).clone();
                         if action == 2 {
@@ -354,7 +355,13 @@ impl Host {
         Ok(())
     }
 }
-pub fn run(dir: &Path, isolated: bool) -> Result<()> {
+fn open_on_launch(settings: &Settings, explicit: bool, tray_available: bool) -> bool {
+    // A Start menu launch always opens the editor. Never leave the user
+    // with a hidden host if Explorer could not create the tray icon.
+    explicit || !settings.start_on_tray || !tray_available
+}
+
+pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     let Some(window) = Window::new(dir)? else {
         return Ok(());
     };
@@ -405,8 +412,8 @@ pub fn run(dir: &Path, isolated: bool) -> Result<()> {
             }
         }
     }
-    if !icon || !host.settings.start_on_tray {
-        host.show()?;
+    if open_on_launch(&host.settings, show, icon) {
+        host.show(show)?;
     }
     if host
         .settings
@@ -431,4 +438,19 @@ pub fn run(dir: &Path, isolated: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_respects_tray_preference_unless_opened_explicitly_or_tray_is_unavailable() {
+        let mut settings = Settings::default();
+        assert!(open_on_launch(&settings, false, true));
+        settings.start_on_tray = true;
+        assert!(!open_on_launch(&settings, false, true));
+        assert!(open_on_launch(&settings, true, true));
+        assert!(open_on_launch(&settings, false, false));
+    }
 }

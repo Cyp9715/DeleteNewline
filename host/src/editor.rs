@@ -24,10 +24,13 @@ use std::{
     thread,
 };
 use uuid::Uuid;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::{
+    System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::AllowSetForegroundWindow,
+};
 
 type Preview = (u64, Arc<Profile>);
 pub struct Editor {
+    pid: u32,
     out: Sender<Value>,
     previews: Latest<Preview>,
 }
@@ -42,6 +45,7 @@ impl Editor {
             .stderr(Stdio::null())
             .spawn()
             .context("Could not open the GPUI editor")?;
+        let pid = child.id();
         let input = child.stdout.take().unwrap();
         let mut output = std::io::BufWriter::new(child.stdin.take().unwrap());
         let (out, rx) = mpsc::channel::<Value>();
@@ -69,12 +73,20 @@ impl Editor {
                 let _ = bus.post(Event::Closed(epoch, ok));
             })?;
         Ok(Self {
+            pid,
             out,
             previews: Latest::new(),
         })
     }
     pub fn send(&self, v: Value) {
         let _ = self.out.send(v);
+    }
+    pub fn activate(&self) {
+        // Transfer permission only to our editor on a user-initiated open.
+        unsafe {
+            AllowSetForegroundWindow(self.pid);
+        }
+        self.send(json!({"kind":"activate"}));
     }
     pub fn preview(&self, seq: u64, profile: Arc<Profile>) -> Result<()> {
         let out = self.out.clone();

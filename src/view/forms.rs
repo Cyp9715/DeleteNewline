@@ -117,7 +117,7 @@ impl Editor {
                 .when(failed,|x|x.child(label(self.l("Shortcut unavailable. Choose another combination.","등록할 수 없는 단축키입니다. 다른 조합을 선택하세요."),c.danger)))
                 .child(line(self.l("Group","그룹"),button("assign",c).justify_start().bg(c.bg).border_1().border_color(c.border)
                     .child(icon("\u{e8b7}")).child(flex().truncate().child(current_group.to_owned())).child(icon("\u{e70d}").text_size(px(11.)))
-                    .on_click(cx.listener(|s,_,_,cx| {s.popup=Some(Popup::Move);cx.notify();})))))
+                    .on_click(cx.listener(|s,_,_,cx| {s.popup=Some(Popup::Move(ScrollHandle::new()));cx.notify();})))))
             .child(section(self.l("Regex chain","정규식 체인"))).child(rules)
             .child(button("add-rule",c).h(px(49.)).bg(c.panel).border_1().border_color(c.border)
                 .child(icon("\u{e710}")).child(self.l("Add regex item","정규식 항목 추가"))
@@ -285,8 +285,8 @@ impl Editor {
             .child(self.pref(
                 self.l("Start in the tray", "트레이에서 시작"),
                 self.l(
-                    "Start with the editor closed.",
-                    "편집기를 열지 않고 시스템 트레이에서 시작합니다.",
+                    "Keep the editor closed at sign-in. Opening the app from Start always shows it.",
+                    "로그인할 때 트레이에서 시작합니다. 시작 메뉴에서 열면 편집기가 표시됩니다.",
                 ),
                 self.switch("StartOnTray", o.tray, c, cx),
                 c,
