@@ -4,7 +4,7 @@
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Cyp9715/badge.svg)](https://hub.xerj.org/contributors/Cyp9715)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Delete Newline applies an ordered set of .NET regular expressions to text. Select text in a Windows app, press a profile's shortcut, then paste. An agent can send text to the same profile and receive the result directly. Both paths share the saved profiles and the transformation engine.
+Delete Newline applies ordered regular expressions in Rust to text. Select text in a Windows app, press a profile's shortcut, then paste. An agent can send text to the same profile and receive the result directly. Both paths share the saved profiles and the transformation engine.
 
 ## Windows에서 테스트하기
 
@@ -28,11 +28,13 @@ On first use, the starter profile replaces `[\r\n]+` with a single space. An exp
 | Format a date | `(\d{4})/(\d{2})/(\d{2})` | `$1-$2-$3` |
 | Remove paired bold markers | `\*\*(.+?)\*\*` | `$1` |
 
-Rules run in sequence with `RegexOptions.Multiline`. Replacements pass through `Regex.Unescape` and support captures such as `$1`, tabs and newlines. Empty patterns are skipped. The engine uses a 250 ms match timeout and checks a two-second budget between rules. A failure leaves the copied source text intact. A valid empty result is allowed. The editor preserves the sample's line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.
+The Rust engine uses `fancy-regex` with multiline anchors, lookarounds and backreferences. Replacement strings support escapes such as `\n` and `\t`, numbered and named captures (`$1`, `${name}`), `$` and `Rules run in sequence with `RegexOptions.Multiline`. Replacements pass through `Regex.Unescape` and support captures such as `$1`, tabs and newlines. Empty patterns are skipped. The engine uses a 250 ms match timeout and checks a two-second budget between rules. A failure leaves the copied source text intact. A valid empty result is allowed. The editor preserves the sample's line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.`. Empty patterns are skipped and a valid result can be empty. The editor preserves sample line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.
+
+Test imported rules on examples before use. The engine matches Unicode scalar values, so patterns such as `.` may differ from UTF-16 matching for emoji. Some .NET-specific syntax, including balancing groups, is unsupported. There is no automatic fallback. Errors stop the chain before clipboard publication. Limits include 500,000 backtracking steps per search and a 64 MiB result size. The engine checks the 250 ms search and two-second chain budgets between operations. These checks cannot interrupt an individual running search.
 
 ## Codex and local automation
 
-The MSI installs [the bundled skill](skill/DeleteNewline/SKILL.md) in `%USERPROFILE%\.agents\skills\DeleteNewline`. First launch also checks the skill once. The installer leaves existing skill directories untouched. Use **Settings → Codex skill** to restore it after removing the folder. The installer does not change the user's MCP client configuration.
+The MSI installs [the bundled skill](skill/DeleteNewline/SKILL.md) in `%USERPROFILE%\.agents\skills\DeleteNewline`. First launch also checks the skill once. An upgrade refreshes the previous unmodified 4.0 guide. Personal edits are preserved. Use **Settings → Codex skill** to restore it after removing the folder. The installer does not change the user's MCP client configuration.
 
 The PowerShell helper uses UTF-8 JSON over redirected standard input and output. It works with the desktop app closed. The saved profile catalog includes names, comments, groups, indices and rule counts. The helper never sends keystrokes or writes to the clipboard.
 
@@ -71,13 +73,13 @@ Only management calls change stored profiles. Read the catalog again before edit
 ## Implementation and distribution
 
 - The event-driven Windows host owns the tray, system hotkeys, settings, clipboard and optional MCP listener. It rechecks the clipboard sequence inside the write lock so a newer copy wins. Settings are saved through a temporary file and atomic replacement.
-- The Rust GPUI editor communicates with the host over inherited pipes. Closing the editor releases its process and GPU resources. The .NET 10 engine is shared by keyboard shortcuts, previews, MCP and CLI requests.
+- The Rust GPUI editor communicates with the host over inherited pipes. Closing the editor releases its process and GPU resources. Both executables are native Rust. Keyboard shortcuts, previews, MCP and offline requests share one engine. The installed application needs no .NET runtime. The optional PowerShell wrapper uses the same native command.
 - A per-user MSI installs under `%LOCALAPPDATA%\Programs\CypSoft\DeleteNewline`. Its settings are in `%LOCALAPPDATA%\CypSoft\DeleteNewline\Settings.json`. The Store package uses its own LocalState. Export a backup before importing settings or switching channels.
 - The unsigned x64 MSIX retains the Store identity and startup task from the existing package. Verify Partner Center identity, signing, clean-install and upgrade behavior, full-trust capability and Windows App Certification Kit results before distribution. The MSI is the local test installer.
 
 ## Build and test
 
-Use Windows 11 x64, PowerShell 7, .NET 10 SDK, stable Rust for x86_64-pc-windows-msvc, Visual Studio C++ tools with the x64 redistributable files, Windows SDK 26100 and WiX 4. The build script runs the .NET and Rust tests, publishes a self-contained host, adds the editor and skill, generates notices and creates both packages under `dist`. The solution file builds the managed portion only.
+Use Windows 11 x64, PowerShell 7, stable Rust for x86_64-pc-windows-msvc, Visual Studio C++ tools with the x64 redistributable files, Windows SDK 26100 and WiX 4. `cargo build --workspace --release --locked` builds the application without a .NET SDK. The packaging script tests both Rust binaries, bundles the skill and notices, and creates the MSI and MSIX in `dist`. The example installs WiX as a build-time .NET tool. You can pass an existing `wix.exe` instead.
 
 ```powershell
 dotnet tool install wix --version 4.0.6 --tool-path .\stage\tools
@@ -85,6 +87,7 @@ dotnet tool install wix --version 4.0.6 --tool-path .\stage\tools
 $stage = Get-ChildItem .\stage -Directory | Where-Object { Test-Path "$_\app\DeleteNewline.exe" } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 python .\packaging\smoke.py "$($stage.FullName)\app\DeleteNewline.exe"
+python .\packaging\compat.py "$($stage.FullName)\app\DeleteNewline.exe"
 ```
 
 The optional Python 3 integration check uses an isolated temporary profile directory, a temporary loopback port and profiles without shortcuts. It compares both agent paths, verifies disk contents, restarts the host and checks shutdown. To inspect a development build interactively, run its `DeleteNewline.exe --data-dir <empty-directory>`. An isolated interactive instance still registers the shortcuts configured in its own directory.

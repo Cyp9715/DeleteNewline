@@ -13,9 +13,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
       - name: Prepare the Rust toolchain and WiX
         shell: pwsh
         run: |
@@ -33,6 +30,7 @@ jobs:
         run: |
           $exe = Get-Item "$env:RUNNER_TEMP\dn\*\app\DeleteNewline.exe"
           python packaging/smoke.py $exe.FullName
+          python packaging/compat.py $exe.FullName
       - uses: actions/upload-artifact@v7
         with:
           name: DeleteNewline-windows-x64-unsigned

@@ -1,0 +1,445 @@
+//! The native message thread is the only settings writer. Agent reads
+//! retain immutable snapshots while the editor and hotkeys keep responding.
+use crate::{
+    agent,
+    clipboard::{Clipboard, Outcome},
+    data::{Profile, Settings},
+    editor::{self, Editor},
+    keys::Key,
+    mcp::Server,
+    os,
+    window::{self, Window},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, RwLock,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+pub enum Event {
+    Editor(u64, Value),
+    Closed(u64, bool),
+    Clipboard(Arc<Profile>, Outcome),
+    Rpc {
+        generation: u64,
+        name: String,
+        args: Value,
+        reply: SyncSender<Result<Value>>,
+        deadline: Instant,
+    },
+}
+#[derive(Clone)]
+pub struct Bus {
+    hwnd: usize,
+    tx: SyncSender<Event>,
+}
+impl Bus {
+    pub fn post(&self, event: Event) -> Result<()> {
+        self.tx
+            .send(event)
+            .map_err(|_| anyhow::anyhow!("Host stopped"))?;
+        ensure!(
+            unsafe { PostMessageW(self.hwnd as HWND, window::WAKE, 0, 0) } != 0,
+            "Host stopped"
+        );
+        Ok(())
+    }
+}
+struct Host {
+    file: PathBuf,
+    isolated: bool,
+    settings: Arc<Settings>,
+    published: Arc<RwLock<Arc<Settings>>>,
+    skill: &'static str,
+    bus: Bus,
+    inbox: Receiver<Event>,
+    server: Option<Server>,
+    generation: u64,
+    editor: Option<Editor>,
+    epoch: u64,
+    exiting: bool,
+    clipboard: Clipboard,
+    window: Window,
+}
+impl Host {
+    fn start_server(&self, port: u16, generation: u64) -> Result<Server> {
+        let published = self.published.clone();
+        let bus = self.bus.clone();
+        Server::start(port, move |name, args| {
+            let snapshot = published.read().unwrap().clone();
+            ensure!(snapshot.mcp && snapshot.port == port, "MCP is disabled.");
+            if agent::read_only(name) {
+                return agent::read(&snapshot, name, args);
+            }
+            let (reply, rx) = mpsc::sync_channel(1);
+            let timeout = Duration::from_secs(10);
+            bus.post(Event::Rpc {
+                generation,
+                name: name.into(),
+                args: args.clone(),
+                reply,
+                deadline: Instant::now() + timeout,
+            })?;
+            rx.recv_timeout(timeout)
+                .context("The settings writer did not respond.")?
+        })
+        .with_context(|| format!("Cannot start MCP on 127.0.0.1:{port}"))
+    }
+    fn commit(&mut self, next: Settings, strict: Option<Key>) -> Result<()> {
+        next.validate()?;
+        let new_server = if next.mcp && self.server.as_ref().map(Server::port) != Some(next.port) {
+            Some(self.start_server(next.port, self.generation + 1)?)
+        } else {
+            None
+        };
+        let startup = next.startup != self.settings.startup;
+        ensure!(
+            !startup || !self.isolated,
+            "Startup is disabled in isolated mode."
+        );
+        if let Some(key) = strict {
+            self.window.reserve(key)?;
+        }
+        let changed = (|| -> Result<()> {
+            if startup {
+                os::set_startup(next.startup)?;
+            }
+            next.save(&self.file)
+        })();
+        if let Err(e) = changed {
+            self.window.sync(&self.settings);
+            if startup {
+                os::set_startup(self.settings.startup)
+                    .context("Failed to restore the login setting")?;
+            }
+            return Err(e);
+        }
+        if !next.mcp || new_server.is_some() {
+            self.generation += 1;
+            self.server = new_server;
+        }
+        self.settings = Arc::new(next);
+        *self.published.write().unwrap() = self.settings.clone();
+        self.window.sync(&self.settings);
+        Ok(())
+    }
+    fn send(&self, value: Value) {
+        if let Some(e) = &self.editor {
+            e.send(value)
+        }
+    }
+    fn state(&self, focus: Option<u64>) {
+        if let Some(e) = &self.editor {
+            e.send(editor::state(&self.settings, self.skill, focus, |k| {
+                self.window.failed(k)
+            }))
+        }
+    }
+    fn show(&mut self) -> Result<()> {
+        if self.editor.is_some() {
+            self.send(json!({"kind":"activate"}));
+            return Ok(());
+        }
+        self.epoch += 1;
+        self.editor = Some(Editor::open(self.bus.clone(), self.epoch)?);
+        self.state(None);
+        Ok(())
+    }
+    fn preview(&self, a: &Value) -> Result<()> {
+        let id = agent::number(a, "id")?;
+        let seq = agent::number(a, "seq")?;
+        let profile = self.settings.profiles[self.settings.index(id)?].clone();
+        if let Some(e) = &self.editor {
+            e.preview(seq, profile)?;
+        }
+        Ok(())
+    }
+    fn handle(&mut self, a: &Value) -> Result<()> {
+        let op = agent::string(a, "op")?;
+        let mut focus = None;
+        match op {
+            "close" => {
+                self.send(json!({"kind":"closed"}));
+                return Ok(());
+            }
+            "record" => {
+                let suspended = a["active"] == true && a["recording"] == true;
+                let failed = self
+                    .settings
+                    .profiles
+                    .iter()
+                    .any(|p| self.window.failed(p.hotkey));
+                self.window.suspend(&self.settings, suspended);
+                if suspended
+                    || (!failed
+                        && !self
+                            .settings
+                            .profiles
+                            .iter()
+                            .any(|p| self.window.failed(p.hotkey)))
+                {
+                    return Ok(());
+                }
+            }
+            "preview" => return self.preview(a),
+            "installSkill" => {
+                ensure!(
+                    !self.isolated,
+                    "Skill installation is disabled in isolated mode."
+                );
+                os::install_skill()?;
+                self.skill = "installed";
+            }
+            "export" => {
+                self.settings.save(Path::new(agent::string(a, "path")?))?;
+                self.send(json!({"kind":"info","message":self.settings.l("Settings exported.","설정을 내보냈습니다.")}));
+                return Ok(());
+            }
+            "reload" => {}
+            _ => {
+                let mut next = (*self.settings).clone();
+                let edit = editor::change(&mut next, op, a)?;
+                self.commit(next, edit.strict)?;
+                focus = edit.focus;
+                if op == "edit" {
+                    self.send(json!({"kind":"saved","id":a["id"],"seq":a["seq"]}));
+                    return self.preview(a);
+                }
+                if op == "import" {
+                    self.send(json!({"kind":"info","message":self.settings.l("Settings imported.","설정을 가져왔습니다.")}));
+                }
+            }
+        }
+        self.state(focus);
+        Ok(())
+    }
+    fn change_tool(
+        &mut self,
+        generation: u64,
+        name: &str,
+        args: &Value,
+        deadline: Instant,
+    ) -> Result<Value> {
+        ensure!(
+            self.generation == generation
+                && self.server.is_some()
+                && !self.exiting
+                && Instant::now() < deadline,
+            "Request expired."
+        );
+        let mut next = (*self.settings).clone();
+        let (response, key) = agent::change(&mut next, name, args)?;
+        self.commit(next, key)?;
+        self.state(None);
+        Ok(response)
+    }
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Editor(epoch, a) if epoch == self.epoch => {
+                if let Err(e) = self.handle(&a) {
+                    let seq = if a["op"] == "edit" {
+                        a["seq"].as_u64()
+                    } else {
+                        None
+                    };
+                    self.send(json!({"kind":"error","message":format!("{e:#}"),"seq":seq}));
+                    if seq.is_none() {
+                        self.state(None);
+                    }
+                    self.exiting = false;
+                }
+            }
+            Event::Closed(epoch, ok) if epoch == self.epoch => {
+                self.editor = None;
+                self.window.suspend(&self.settings, false);
+                if !ok && !self.exiting {
+                    self.window.balloon(
+                        "Delete Newline",
+                        self.settings.l(
+                            "The editor closed unexpectedly. Reopen it from the tray.",
+                            "편집기가 예기치 않게 닫혔습니다. 트레이에서 다시 열어 주세요.",
+                        ),
+                    );
+                }
+            }
+            Event::Rpc {
+                generation,
+                name,
+                args,
+                reply,
+                deadline,
+            } => {
+                let response = self.change_tool(generation, &name, &args, deadline);
+                let _ = reply.send(response);
+            }
+            Event::Clipboard(p, outcome) if self.settings.notification => {
+                let s = &self.settings;
+                let title = match outcome {
+                    Outcome::Changed => s.l("Text transformed", "텍스트를 변환했습니다"),
+                    Outcome::Unchanged => s.l("No matching text", "일치하는 항목이 없습니다"),
+                    Outcome::Failed => s.l("Rule failed", "규칙 실행 실패"),
+                };
+                self.window.balloon(
+                    title,
+                    &format!("{}  ·  {}", p.hotkey_name, p.hotkey.display()),
+                );
+            }
+            _ => {}
+        }
+    }
+    fn exit(&mut self) {
+        self.exiting = true;
+        self.clipboard.clear();
+        self.send(json!({"kind":"shutdown"}));
+    }
+    fn message(&mut self, msg: MSG) -> Result<()> {
+        match msg.message {
+            window::WAKE => {
+                if let Ok(event) = self.inbox.try_recv() {
+                    self.event(event)
+                }
+            }
+            window::OPEN => self.show()?,
+            WM_ENDSESSION if msg.wParam != 0 => {
+                self.editor = None;
+                self.exit();
+            }
+            WM_CLOSE => self.exit(),
+            WM_HOTKEY if !self.exiting => {
+                if let Some(p) = self.window.lookup(&self.settings, msg.wParam as i32) {
+                    self.clipboard.copy(p);
+                }
+            }
+            WM_CLIPBOARDUPDATE => {
+                let bus = self.bus.clone();
+                self.clipboard
+                    .changed(self.window.hwnd, move |profile, outcome| {
+                        let _ = bus.post(Event::Clipboard(profile, outcome));
+                    })?;
+            }
+            WM_POWERBROADCAST => {
+                self.clipboard.clear();
+                if matches!(
+                    msg.wParam as u32,
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+                ) {
+                    self.window.recover_later();
+                }
+            }
+            WM_TIMER if msg.wParam == 1 => {
+                self.clipboard.clear();
+                self.window.recover(&self.settings);
+                self.state(None);
+            }
+            window::SHELL_READY => {
+                self.window.install_icon();
+            }
+            window::TRAY if msg.lParam as u32 == WM_LBUTTONDBLCLK => self.show()?,
+            window::TRAY if msg.lParam as u32 == WM_RBUTTONUP => {
+                match self.window.menu(&self.settings) {
+                    1 => self.show()?,
+                    action @ (2 | 3) => {
+                        let mut next = (*self.settings).clone();
+                        if action == 2 {
+                            next.notification = !next.notification
+                        } else {
+                            next.mcp = !next.mcp
+                        }
+                        self.commit(next, None)?;
+                        self.state(None);
+                    }
+                    4 => self.exit(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+pub fn run(dir: &Path, isolated: bool) -> Result<()> {
+    let Some(window) = Window::new(dir)? else {
+        return Ok(());
+    };
+    let file = dir.join("Settings.json");
+    let (mut settings, dirty) = Settings::load(&file, true)?;
+    if !isolated {
+        settings.startup = os::startup().unwrap_or(false);
+    }
+    if dirty {
+        settings.save(&file)?;
+    }
+    let skill = if isolated {
+        "missing"
+    } else {
+        os::skill_status(dir)
+    };
+    let (tx, inbox) = mpsc::sync_channel(128);
+    let bus = Bus {
+        hwnd: window.hwnd as usize,
+        tx,
+    };
+    let settings = Arc::new(settings);
+    let published = Arc::new(RwLock::new(settings.clone()));
+    let mut host = Host {
+        window,
+        file,
+        isolated,
+        settings,
+        published,
+        skill,
+        bus,
+        inbox,
+        server: None,
+        generation: 1,
+        editor: None,
+        epoch: 0,
+        exiting: false,
+        clipboard: Clipboard::new(),
+    };
+    host.window.sync(&host.settings);
+    let icon = host.window.install_icon();
+    if host.settings.mcp {
+        match host.start_server(host.settings.port, host.generation) {
+            Ok(server) => host.server = Some(server),
+            Err(e) => {
+                let mut next = (*host.settings).clone();
+                next.mcp = false;
+                host.commit(next, None)?;
+                host.window.balloon("Delete Newline", &format!("{e:#}"));
+            }
+        }
+    }
+    if !icon || !host.settings.start_on_tray {
+        host.show()?;
+    }
+    if host
+        .settings
+        .profiles
+        .iter()
+        .any(|p| host.window.failed(p.hotkey))
+    {
+        host.window.balloon(
+            "Delete Newline",
+            host.settings.l(
+                "Some shortcuts could not be registered.",
+                "일부 단축키를 등록할 수 없습니다.",
+            ),
+        );
+    }
+    while let Some(msg) = host.window.next()? {
+        if let Err(e) = host.message(msg) {
+            host.window.balloon("Delete Newline", &format!("{e:#}"));
+        }
+        if host.exiting && host.editor.is_none() {
+            break;
+        }
+    }
+    Ok(())
+}

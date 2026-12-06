@@ -106,7 +106,7 @@ impl Editor {
                         .border_1().border_color(if failed {c.danger}else if self.recording {c.accent}else{c.border})
                         .when(self.recording,|x|x.text_color(c.accent)).child(caption.to_owned())
                         .on_click(cx.listener(|s,_,w,cx| {
-                            s.recording=!s.recording;
+                            s.recording = !s.recording;
                             if s.recording {w.focus(&s.recorder);}else{w.focus(&s.root);}
                             s.record_state(w);cx.notify();
                         })))

@@ -1,3 +1,8 @@
+[workspace]
+members = ["host"]
+default-members = [".", "host"]
+resolver = "2"
+
 [package]
 name = "delete-newline-editor"
 version = "4.0.0"

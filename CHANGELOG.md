@@ -5,11 +5,12 @@
 - Drop profiles onto one another to create a group, or onto a collapsed group to add them. Move several profiles in one operation. Remove the search and group creation controls.
 - Use short Import and Export labels. Keep the port and toggle visible on narrow settings pages. Enable the loopback MCP server by default and preserve existing preferences.
 
+- Move the tray host, global hotkeys, clipboard, settings, MCP server and offline command to Rust. Remove the managed runtime from the installer. Check imported patterns for differences in .NET-only syntax and Unicode matching.
 - Move the editor to Rust and GPUI, retaining the profile cards, ordered rule editor, sample preview and settings layout.
 - Close the editor process when the window closes. Keep an event-driven Windows tray host for shortcuts and the optional local MCP server.
 - Remove the screen capture and optical character recognition components, settings and MCP tools.
 - Group profiles by purpose, preserve existing profile shortcuts and move profiles back to Ungrouped when deleting a group.
-- Add the bundled Codex skill, an offline JSON command and the read-only `apply_regex_profile` MCP tool. Keyboard shortcuts and agent requests share one catalog and one .NET regex engine.
+- Add the bundled Codex skill, an offline JSON command and the read-only `apply_regex_profile` MCP tool. Keyboard shortcuts and agent requests share one catalog and one Rust regex engine.
 - Build a per-user x64 MSI and a separate unsigned Store MSIX.
 
 ## 3.2.7 — 2026-11-05

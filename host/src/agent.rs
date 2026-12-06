@@ -1,0 +1,421 @@
+//! Agent operations are pure snapshot reads or mutations of a private
+//! candidate catalog. Only the Windows host can commit a candidate.
+use crate::{
+    data::{Profile, Settings, detect, same},
+    engine::{self, Rule},
+    keys::Key,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
+use uuid::Uuid;
+
+pub fn string<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
+    args[k]
+        .as_str()
+        .with_context(|| format!("{k} must be a string."))
+}
+pub fn number(args: &Value, key: &str) -> Result<u64> {
+    args[key]
+        .as_u64()
+        .with_context(|| format!("Expected a nonnegative integer for {key}."))
+}
+pub fn guid(v: &Value) -> Result<Uuid> {
+    Ok(v.as_str().context("Expected a group UUID.")?.parse()?)
+}
+fn group(s: &Settings, v: &Value) -> Result<Option<Uuid>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let id = guid(v)?;
+    s.group(id)?;
+    Ok(Some(id))
+}
+fn list(s: &Settings) -> Value {
+    let profiles = s
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            json!({"profileIndex":i,"profileName":p.hotkey_name,"groupId":p.group_id,
+        "groupName":s.name(p.group_id),"comment":p.hotkey_comment,"ruleCount":p.rules().len()})
+        })
+        .collect::<Vec<_>>();
+    json!({"profiles":profiles,"groups":s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name})).collect::<Vec<_>>()})
+}
+fn group_list(s: &Settings) -> Vec<Value> {
+    let mut members = std::collections::HashMap::<Uuid, Vec<usize>>::new();
+    for (i, p) in s.profiles.iter().enumerate() {
+        if let Some(g) = p.group_id {
+            members.entry(g).or_default().push(i);
+        }
+    }
+    s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name,"profileIndices":members.remove(&g.id).unwrap_or_default()})).collect()
+}
+fn resolve(s: &Settings, a: &Value) -> Result<usize> {
+    ensure!(
+        a.get("profileName").is_some() ^ a.get("profileIndex").is_some(),
+        "Supply either profileName or profileIndex."
+    );
+    let filter = if a.get("groupName").is_some() {
+        ensure!(
+            a.get("groupId").is_none(),
+            "Specify a group name or ID only once."
+        );
+        let name = string(a, "groupName")?;
+        Some(Some(
+            s.groups
+                .iter()
+                .find(|g| same(&g.name, name))
+                .context("Unknown groupName.")?
+                .id,
+        ))
+    } else {
+        a.get("groupId").map(|v| group(s, v)).transpose()?
+    };
+    let matches = |p: &Profile| filter.is_none_or(|id| p.group_id == id);
+    if a.get("profileIndex").is_some() {
+        let i = number(a, "profileIndex")? as usize;
+        ensure!(
+            s.profiles.get(i).is_some_and(|p| matches(p)),
+            "No such profile in this group."
+        );
+        return Ok(i);
+    }
+    let name = string(a, "profileName")?;
+    let mut hits = s
+        .profiles
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches(p) && same(&p.hotkey_name, name));
+    let index = hits.next().context("Profile not found.")?.0;
+    ensure!(
+        hits.next().is_none(),
+        "Ambiguous profile name. Specify a group or use profileIndex."
+    );
+    Ok(index)
+}
+fn apply(s: &Settings, a: &Value) -> Result<Value> {
+    ensure!(
+        a.get("chain").is_none(),
+        "Use test_regex_chain for inline rules."
+    );
+    let input = string(a, "input")?;
+    let i = resolve(s, a)?;
+    let p = &s.profiles[i];
+    let output = engine::transform(input.to_owned(), p.rules())?;
+    Ok(
+        json!({"profileIndex":i,"profileName":p.hotkey_name,"groupId":p.group_id,"groupName":s.name(p.group_id),"changed":input!=output,"output":output}),
+    )
+}
+fn rules(v: &Value) -> Result<Vec<Rule>> {
+    v.as_array()
+        .context("chain must be an array.")?
+        .iter()
+        .map(|r| {
+            Ok(Rule {
+                pattern: string(r, "regex")?.to_owned(),
+                replacement: r
+                    .get("replace")
+                    .map(|_| string(r, "replace"))
+                    .transpose()?
+                    .unwrap_or("")
+                    .into(),
+            })
+        })
+        .collect()
+}
+pub fn read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "get_regex_profiles"
+            | "get_regex_groups"
+            | "apply_regex_profile"
+            | "get_app_settings"
+            | "test_regex_chain"
+    )
+}
+pub fn read(s: &Settings, name: &str, a: &Value) -> Result<Value> {
+    match name {
+        "get_app_settings" => Ok(s.settings_dto()),
+        "get_regex_groups" => Ok(
+            json!({"groups":group_list(s),"ungrouped":s.profiles.iter().enumerate().filter_map(|(i,p)|p.group_id.is_none().then_some(i)).collect::<Vec<_>>()}),
+        ),
+        "get_regex_profiles" => {
+            let filter = a.get("groupId").map(|v| group(s, v)).transpose()?;
+            let profiles = s
+                .profiles
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| filter.is_none_or(|g| p.group_id == g))
+                .map(|(i, p)| p.dto(i))
+                .collect::<Vec<_>>();
+            Ok(json!({"profiles":profiles,"groups":group_list(s)}))
+        }
+        "apply_regex_profile" => apply(s, a),
+        "test_regex_chain" => {
+            let input = a
+                .get("input")
+                .map(|_| string(a, "input"))
+                .transpose()?
+                .unwrap_or("");
+            let inline;
+            let chain = if let Some(v) = a.get("chain") {
+                inline = rules(v)?;
+                &inline[..]
+            } else {
+                let i = number(
+                    a,
+                    if a.get("profileIndex").is_some() {
+                        "profileIndex"
+                    } else {
+                        "index"
+                    },
+                )? as usize;
+                s.profiles.get(i).context("Invalid profile index")?.rules()
+            };
+            Ok(json!({"input":input,"output":engine::transform(input.into(),chain)?}))
+        }
+        _ => bail!("Unknown read operation"),
+    }
+}
+
+pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<Key>)> {
+    let mut strict = None;
+    let result = match name {
+        "upsert_regex_group" => {
+            let id = a.get("groupId").map(guid).transpose()?;
+            let name = string(a, "name")?.trim();
+            let id = s.upsert_group(id, name)?;
+            json!({"saved":true,"groupId":id,"name":name})
+        }
+        "delete_regex_group" => {
+            let id = guid(&a["groupId"])?;
+            s.dissolve(id)?;
+            json!({"deleted":true,"groupId":id,"profilesPreserved":true})
+        }
+        "assign_regex_group" => {
+            let id = group(s, a.get("groupId").context("groupId is required.")?)?;
+            let indices: Vec<usize> = serde_json::from_value(a["profileIndices"].clone())?;
+            s.assign(id, &indices)?;
+            json!({"saved":true,"groupId":id,"profileIndices":indices})
+        }
+        "upsert_regex_profile" => {
+            let index = a
+                .get("index")
+                .map(|_| number(a, "index").map(|n| n as usize))
+                .transpose()?;
+            let mut p = if let Some(i) = index {
+                s.profiles
+                    .get(i)
+                    .context("Profile index does not exist.")?
+                    .as_ref()
+                    .clone()
+            } else {
+                ensure!(
+                    a.get("chain").is_some(),
+                    "chain is required for new profiles."
+                );
+                Profile::new(string(a, "name")?)
+            };
+            if a.get("name").is_some() {
+                p.hotkey_name = string(a, "name")?.into();
+            }
+            if a.get("comment").is_some() {
+                p.hotkey_comment = string(a, "comment")?.into();
+            }
+            if let Some(v) = a.get("inputText").or_else(|| a.get("input")) {
+                p.input_text = v.as_str().context("Expected a test input string.")?.into();
+                p.test_input_line_ending = Some(detect(&p.input_text, false));
+            }
+            if let Some(v) = a.get("groupId") {
+                p.group_id = group(s, v)?;
+            }
+            if let Some(v) = a.get("hotkey") {
+                p.hotkey = Key::parse(v)?;
+            }
+            if let Some(v) = a.get("chain") {
+                p.regex_chain.items = rules(v)?;
+            }
+            engine::validate(p.rules())?;
+            p.renew();
+            let i = index.unwrap_or(s.profiles.len());
+            strict = s.put(index, p)?;
+            json!({"saved":true,"index":i,"profile":s.profiles[i].dto(i)})
+        }
+        "delete_regex_profile" => {
+            let i = number(a, "index")? as usize;
+            ensure!(i < s.profiles.len(), "Invalid profile index");
+            s.profiles.remove(i);
+            json!({"deleted":true,"index":i})
+        }
+        "insert_regex_chain_item" | "update_regex_chain_item" | "delete_regex_chain_item" => {
+            let i = number(a, "profileIndex")? as usize;
+            let j = number(a, "chainIndex")? as usize;
+            let mut p = s
+                .profiles
+                .get(i)
+                .context("Invalid profile index")?
+                .as_ref()
+                .clone();
+            let items = &mut p.regex_chain.items;
+            ensure!(
+                j < items.len() || name.starts_with("insert") && j == items.len(),
+                "Invalid chain index."
+            );
+            let (field, item) = match name {
+                "insert_regex_chain_item" => {
+                    let item = Rule {
+                        pattern: string(a, "regex")?.into(),
+                        replacement: a
+                            .get("replace")
+                            .map(|_| string(a, "replace"))
+                            .transpose()?
+                            .unwrap_or("")
+                            .into(),
+                    };
+                    items.insert(j, item.clone());
+                    ("insertedItem", item)
+                }
+                "update_regex_chain_item" => {
+                    ensure!(
+                        a.get("regex").is_some() || a.get("replace").is_some(),
+                        "Specify regex or replace."
+                    );
+                    if a.get("regex").is_some() {
+                        items[j].pattern = string(a, "regex")?.into();
+                    }
+                    if a.get("replace").is_some() {
+                        items[j].replacement = string(a, "replace")?.into();
+                    }
+                    ("updatedItem", items[j].clone())
+                }
+                _ => ("deletedItem", items.remove(j)),
+            };
+            if !name.starts_with("delete") {
+                engine::validate(items)?;
+            }
+            p.renew();
+            s.put(Some(i), p)?;
+            json!({"saved":true,"profileIndex":i,"chainIndex":j,(field):{"regex":item.pattern,"replace":item.replacement},"profile":s.profiles[i].dto(i)})
+        }
+        "set_app_setting" => {
+            let key = string(a, "key")?;
+            let value = s.setting(key, &a["value"])?;
+            let key = match key.to_ascii_lowercase().as_str() {
+                "mcpenabled" => "McpEnabled",
+                "port" | "mcpport" => "McpPort",
+                _ => key,
+            };
+            json!({"saved":true,"key":key,"value":value,"settings":s.settings_dto()})
+        }
+        _ => bail!("Unknown tool {name}"),
+    };
+    Ok((result, strict))
+}
+
+fn request(path: &Path, list_only: bool) -> Result<Value> {
+    if list_only {
+        return Ok(list(&Settings::load(path, false)?.0));
+    }
+    let mut raw = String::new();
+    io::stdin().read_to_string(&mut raw)?;
+    let mut a: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+    drop(raw);
+    if let Some(v) = a.get("chain") {
+        ensure!(
+            a.get("profileIndex").is_none() && a.get("profileName").is_none(),
+            "Use a saved profile or an inline chain."
+        );
+        let chain = rules(v)?;
+        let Value::String(input) = a["input"].take() else {
+            bail!("input must be a string")
+        };
+        let output = engine::transform(input, &chain)?;
+        return Ok(json!({"output":output}));
+    }
+    apply(&Settings::load(path, false)?.0, &a)
+}
+pub fn run(path: &Path, list_only: bool) -> i32 {
+    let (response, code) = match request(path, list_only) {
+        Ok(v) => (v, 0),
+        Err(e) => (json!({"error":format!("{e:#}")}), 2),
+    };
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if serde_json::to_writer(&mut out, &response).is_err()
+        || writeln!(out).is_err()
+        || out.flush().is_err()
+    {
+        return 2;
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_profiles_and_group_identity() {
+        let mut s = Settings::default();
+        let g = change(&mut s, "upsert_regex_group", &json!({"name":"문서"}))
+            .unwrap()
+            .0["groupId"]
+            .clone();
+        for _ in 0..2 {
+            change(&mut s,"upsert_regex_profile",&json!({"name":"정리","chain":[{"regex":"[\\r\\n]+","replace":" "}],"inputText":"untouched"})).unwrap();
+        }
+        change(
+            &mut s,
+            "assign_regex_group",
+            &json!({"groupId":g,"profileIndices":[1]}),
+        )
+        .unwrap();
+        let before = serde_json::to_string(&s).unwrap();
+        assert!(apply(&s, &json!({"profileName":"정리","input":"x"})).is_err());
+        assert_eq!(
+            apply(
+                &s,
+                &json!({"profileName":"정리","groupName":"문서","input":"가\r\n나"})
+            )
+            .unwrap()["output"],
+            "가 나"
+        );
+        assert_eq!(before, serde_json::to_string(&s).unwrap());
+        change(
+            &mut s,
+            "upsert_regex_group",
+            &json!({"groupId":g,"name":"PDF"}),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&s, "get_regex_profiles", &json!({"groupId":g})).unwrap()["profiles"][0]["index"],
+            1
+        );
+        assert!(apply(&s, &json!({"profileIndex":0,"groupId":g,"input":"x"})).is_err());
+    }
+    #[test]
+    fn chain_mutations() {
+        let mut s = Settings::default();
+        change(
+            &mut s,
+            "upsert_regex_profile",
+            &json!({"name":"test","chain":[]}),
+        )
+        .unwrap();
+        for (op, r) in [("insert", "X"), ("update", "Y"), ("delete", "")] {
+            change(
+                &mut s,
+                &format!("{op}_regex_chain_item"),
+                &json!({"profileIndex":0,"chainIndex":0,"regex":"A","replace":r}),
+            )
+            .unwrap();
+            assert_eq!(
+                read(&s, "test_regex_chain", &json!({"index":0,"input":"A"})).unwrap()["output"],
+                if op == "delete" { "A" } else { r }
+            );
+        }
+    }
+}

@@ -1,0 +1,554 @@
+{
+  "tools": [
+    {
+      "name": "get_regex_groups",
+      "title": "List profile groups",
+      "description": "List stable group IDs, names and member profile indices. Ungrouped profiles have a null groupId.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List profile groups",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "upsert_regex_group",
+      "title": "Create or rename a profile group",
+      "description": "Omit groupId to create a named group. Supply an existing groupId to rename it without changing shortcuts or rules.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "groupId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Create or rename a profile group",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "assign_regex_group",
+      "title": "Move profiles to a group",
+      "description": "Move profiles in one transaction. Use global zero-based profileIndices from get_regex_profiles and a groupId from get_regex_groups. Send null to ungroup.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "profileIndices": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "groupId",
+          "profileIndices"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Move profiles to a group",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "delete_regex_group",
+      "title": "Remove a group and keep its profiles",
+      "description": "Delete only the named group. Its profiles become ungrouped and retain all rules and shortcuts.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Remove a group and keep its profiles",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "apply_regex_profile",
+      "title": "Format agent-supplied text with a shared profile",
+      "description": "Run a saved profile on the input string and return output without touching the clipboard, hotkeys, test sample or settings. Choose a global profileIndex or profileName. Optional groupName or groupId disambiguates names. Set groupId to null for ungrouped profiles.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "profileName": {
+            "type": "string"
+          },
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "profileIndex"
+            ]
+          },
+          {
+            "required": [
+              "profileName"
+            ]
+          }
+        ]
+      },
+      "annotations": {
+        "title": "Format agent-supplied text with a shared profile",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_regex_profiles",
+      "title": "Get regex profiles",
+      "description": "Return profiles with global indices, groups, hotkeys, test input and rules. Omit groupId for all profiles, pass null for ungrouped, or pass a group UUID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get regex profiles",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "upsert_regex_profile",
+      "title": "Create or update a regex profile",
+      "description": "Create a new regex profile or replace an existing zero-based profile. Supports profile name/comment, hotkey, test input text, and a full regex chain. For editing one rule in the middle, prefer insert_regex_chain_item, update_regex_chain_item, or delete_regex_chain_item so the model does not need to delete/recreate and renumber the whole chain. Changes are saved immediately and hotkeys are re-registered immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Existing zero-based profile index to replace. Omit to append a new profile."
+          },
+          "name": {
+            "type": "string",
+            "description": "Profile display name. Required for new profiles."
+          },
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Existing group ID from get_regex_groups. Null removes membership. Omit to retain it."
+          },
+          "comment": {
+            "type": "string",
+            "description": "Profile description/comment."
+          },
+          "inputText": {
+            "type": "string",
+            "description": "Saved test input text shown on the Regex page."
+          },
+          "input": {
+            "type": "string",
+            "description": "Alias for inputText."
+          },
+          "hotkey": {
+            "description": "Hotkey string like 'Control+Shift+Q', 'Alt+Number1', 'Alt+1', 'Ctrl+Backspace', 'Ctrl+Left Arrow', 'Ctrl+Page Up', or 'Ctrl+Backtick', or object with modifiers/key. For keyboard number-row keys use Number0..Number9 (digit text 0..9 is also accepted). Common aliases such as Backspace, Return, Del, Spacebar, Page Up/Page Down, Left/Right/Up/Down Arrow, Backtick, Semicolon, Slash, Backslash, Minus, Equals, Comma, Period, LeftBracket, RightBracket, and Quote are accepted; symbol aliases such as `, ;, /, \\, -, =, ,, ., [, ], and ' are also accepted. Do not send JSON numbers for hotkey keys; Windows virtual-key value 1 means LeftButton, not the keyboard 1 key.",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Preferred concise form. Examples: Control+Shift+Q, Alt+Number1, Alt+1."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "modifiers": {
+                    "description": "Modifier names as a '+' string such as Control+Shift or an array such as [Control, Shift]. Alt is accepted as an alias for Menu.",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "Human-friendly key name or Windows.System.VirtualKey name such as Q, F1, Enter, Escape, Space, Number1, Backspace, Spacebar, Return, Del, Page Up, Page Down, Left Arrow, Backtick, Semicolon, Slash, Backslash, Minus, Equals, Comma, Period, LeftBracket, RightBracket, or Quote. Symbol aliases like `, ;, /, \\, -, =, ,, ., [, ], and ' are accepted. For keyboard number-row keys use Number0..Number9; digit strings like '1' are accepted and normalized to Number1. Do not send JSON numbers for keys."
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "chain": {
+            "type": "array",
+            "description": "Full ordered regex chain. Use insert/update/delete_regex_chain_item for one-rule edits instead of rebuilding this array.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "regex": {
+                  "type": "string",
+                  "description": "Delete Newline regular expression pattern. Test with test_regex_chain before saving complex patterns."
+                },
+                "replace": {
+                  "type": "string",
+                  "description": "Replacement text. Delete Newline unescapes sequences such as \\n before Regex.Replace, matching the Regex page/runtime behavior."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Create or update a regex profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "insert_regex_chain_item",
+      "title": "Insert one regex rule into a profile chain",
+      "description": "Insert a single regex rule at profileIndex/chainIndex. Use this instead of deleting and recreating a whole profile when adding a rule in the middle: the existing rule at chainIndex and every later rule shifts right automatically. chainIndex is zero-based and may equal the current chain length to append. Recommended workflow: call get_regex_profiles, optionally call test_regex_chain with sample text, then call this tool. Changes are saved immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based profile index returned by get_regex_profiles."
+          },
+          "chainIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based insertion position within that profile's chain. 0 inserts first; current chain length appends last."
+          },
+          "regex": {
+            "type": "string",
+            "description": "Rule pattern using Delete Newline regex syntax."
+          },
+          "replace": {
+            "type": "string",
+            "description": "Replacement text. Omit or use empty string to delete matches."
+          }
+        },
+        "required": [
+          "profileIndex",
+          "chainIndex",
+          "regex"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Insert one regex rule into a profile chain",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "update_regex_chain_item",
+      "title": "Update one regex rule in a profile chain",
+      "description": "Update exactly one existing regex rule at profileIndex/chainIndex without rebuilding the rest of the profile. Provide regex, replace, or both; omitted fields keep their current value. Use get_regex_profiles first to locate the profile/rule and test_regex_chain before saving risky regex changes. Changes are saved immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based profile index returned by get_regex_profiles."
+          },
+          "chainIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based existing rule index within the profile's chain."
+          },
+          "regex": {
+            "type": "string",
+            "description": "New regex pattern. Omit to keep the existing pattern."
+          },
+          "replace": {
+            "type": "string",
+            "description": "New replacement text. Omit to keep the existing replacement."
+          }
+        },
+        "required": [
+          "profileIndex",
+          "chainIndex"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "regex"
+            ]
+          },
+          {
+            "required": [
+              "replace"
+            ]
+          }
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Update one regex rule in a profile chain",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "delete_regex_chain_item",
+      "title": "Delete one regex rule from a profile chain",
+      "description": "Delete exactly one regex rule at profileIndex/chainIndex without rebuilding the profile. Later rules shift left automatically. Use get_regex_profiles first to verify the target. Changes are saved immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based profile index returned by get_regex_profiles."
+          },
+          "chainIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based existing rule index within the profile's chain to delete."
+          }
+        },
+        "required": [
+          "profileIndex",
+          "chainIndex"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Delete one regex rule from a profile chain",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "delete_regex_profile",
+      "title": "Delete a regex profile",
+      "description": "Delete a whole regex profile by zero-based profile index and unregister its hotkey immediately. To delete only one rule inside a profile, use delete_regex_chain_item instead.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based profile index returned by get_regex_profiles."
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Delete a regex profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "test_regex_chain",
+      "title": "Test a regex chain",
+      "description": "Apply either an existing profile's chain or an inline chain to sample input text and return the output without changing saved settings. This uses the same shared regex processing code as Delete Newline's Regex page/runtime, including RegexOptions.Multiline and replacement unescaping, so use it as a dry run before saving regex changes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "description": "Sample input text to transform."
+          },
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Existing zero-based profile index to test. Preferred over the legacy index alias."
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Backward-compatible alias for profileIndex."
+          },
+          "chain": {
+            "type": "array",
+            "description": "Inline ordered chain to test without saving. If provided, it is used instead of profileIndex/index.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "regex": {
+                  "type": "string",
+                  "description": "Delete Newline regular expression pattern."
+                },
+                "replace": {
+                  "type": "string",
+                  "description": "Replacement text using Delete Newline runtime semantics; e.g. \\n becomes a newline before Regex.Replace."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Test a regex chain",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_app_settings",
+      "title": "Get app settings",
+      "description": "Return MCP-visible Delete Newline Settings page values, including MCP enabled state, MCP port, endpoint, notification, start-on-tray, top-most, theme, language, and startup-task support.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get app settings",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_app_setting",
+      "title": "Set an app setting",
+      "description": "Set a Delete Newline Settings page value and persist it immediately. Supported keys include McpEnabled, McpPort, Notification, StartOnTray, TopMost, Theme, Language, and StartupTask. McpPort accepts only an integer from 1 to 65535 and can be changed only while MCP is disabled.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Set an app setting",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

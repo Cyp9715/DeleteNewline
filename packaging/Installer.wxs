@@ -29,7 +29,7 @@
       <ComponentRef Id="Shortcut" />
       <ComponentGroupRef Id="Payload" />
     </Feature>
-    <!-- Run only as the installing user. Existing personal skills are left alone. -->
+    <!-- Run only as the installing user. Preserve user-edited skill files. -->
     <CustomAction Id="InstallUserSkill" FileRef="HostExe" ExeCommand="--install-skill" Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="RemoveLoginEntry" FileRef="HostExe" ExeCommand="--remove-login-entry" Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>

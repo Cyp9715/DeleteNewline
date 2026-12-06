@@ -17,11 +17,14 @@ function Check([string]$command) { if ($LASTEXITCODE -ne 0) { throw "$command fa
 function Esc([string]$value) { [Security.SecurityElement]::Escape($value) }
 Push-Location $root
 try {
-    $version = ([xml](Get-Content 'Delete Newline/Delete Newline.csproj' -Raw)).Project.PropertyGroup.Version
-    $base = "DeleteNewline-$version-x64"
     $cargo = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json)
     Check 'cargo metadata'
-    if ($cargo.packages[0].version -ne $version) { throw 'Cargo version mismatch.' }
+    $version = ($cargo.packages | Where-Object name -eq 'delete-newline-host').version
+    $base = "DeleteNewline-$version-x64"
+    $manifest = ([xml](Get-Content 'Delete Newline/Package.appxmanifest' -Raw)).Package
+    if (!$version -or ($cargo.packages | Where-Object version -ne $version) -or $manifest.Identity.Version -ne "$version.0") {
+        throw 'Host, GPUI editor and Store versions must agree.'
+    }
     $target = $cargo.target_directory
     $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
@@ -32,17 +35,18 @@ try {
         Sort-Object FullName -Descending | Select-Object -First 1
     if (!$crt) { throw 'Install the Visual C++ x64 redistributable files in Visual Studio.' }
     if (!$SkipTests) {
-        dotnet test 'Delete Newline.Tests/Delete Newline.Tests.csproj' -c Release
-        Check 'dotnet test'
-        cargo test --release --locked
+        cargo test --workspace --release --locked
         Check 'cargo test'
     }
-    cargo build --release --locked
+    cargo build --workspace --release --locked
     Check 'cargo build'
     New-Item -ItemType Directory -Force -Path $Destination,$app | Out-Null
-    dotnet publish 'Delete Newline/Delete Newline.csproj' -c Release -r win-x64 --self-contained true -p:DebugType=None -o $app
-    Check 'dotnet publish'
-    Copy-Item -LiteralPath "$target\release\delete-newline-editor.exe",$crt.FullName,"$root\LICENSE" -Destination $app
+    Copy-Item -LiteralPath "$target\release\DeleteNewline.exe","$target\release\delete-newline-editor.exe",$crt.FullName,"$root\LICENSE" -Destination $app
+    New-Item -ItemType Directory -Path "$app\Skill" | Out-Null
+    Copy-Item -LiteralPath "$root\skill\DeleteNewline\SKILL.md","$root\skill\DeleteNewline\Invoke-DeleteNewline.ps1" -Destination "$app\Skill"
+    foreach ($exe in Get-ChildItem "$app\*.exe") {
+        if ($exe.VersionInfo.ProductVersion -ne $version) { throw "Version mismatch in $($exe.Name)" }
+    }
     & "$PSScriptRoot\Notices.ps1" -App $app
     $wxs = @('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Fragment><ComponentGroup Id="Payload">')
     $specs = @(

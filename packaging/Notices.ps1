@@ -15,16 +15,5 @@ try {
             $out.WriteLine([IO.File]::ReadAllText($f.FullName))
         }
     }
-    $nuget = if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{ Join-Path $env:USERPROFILE '.nuget\packages' }
-    $deps = Get-Content (Join-Path $App 'DeleteNewline.deps.json') -Raw | ConvertFrom-Json
-    foreach($lib in $deps.libraries.PSObject.Properties.Name) {
-        $relative = ($lib -replace '^runtimepack\.','').ToLowerInvariant()
-        $path = Join-Path $nuget $relative
-        if (!(Test-Path -LiteralPath $path)) { continue }
-        $out.WriteLine("----- $lib -----")
-        foreach ($f in Get-ChildItem -LiteralPath $path -File | Where-Object { $_.Name -match '^(LICENSE|THIRD.*NOTICES)' }) {
-            $out.WriteLine([IO.File]::ReadAllText($f.FullName))
-        }
-    }
 }
 finally { $out.Dispose() }

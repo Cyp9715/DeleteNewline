@@ -1,6 +1,7 @@
 """Exercise the published Windows host in a disposable profile directory."""
 import argparse
 import ctypes
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import http.client
@@ -29,6 +30,47 @@ def rpc(port, method, params):
         conn.close()
 
 
+def transport(port):
+    def call(body, hdr=None, status=200, method="POST", encode_chunked=False):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            headers = {"Content-Type": "application/json", **(hdr or {})}
+            conn.request(method, "/mcp", body, headers, encode_chunked=encode_chunked)
+            response = conn.getresponse()
+            data = response.read()
+            assert response.status == status, (response.status, data)
+            if method == "GET":
+                assert response.getheader("Allow") == "POST"
+            return json.loads(data) if data else None
+        finally:
+            conn.close()
+
+    version = rpc(port, "initialize", {"protocolVersion": "unknown"})
+    assert version["protocolVersion"] == "2025-11-25"
+    assert version["serverInfo"]["version"].startswith("4.0.0")
+    assert call(b"{", status=400)["error"]["code"] == -32700
+    assert call(encoded({"jsonrpc": "2.0", "method": "notifications/initialized"}), status=202) is None
+    call(None, status=405, method="GET")
+    # Headers can be rejected before a separately transmitted body arrives.
+    with socket.create_connection(("127.0.0.1", port), 5) as split:
+        split.sendall(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nOrigin: https://attacker.example\r\n"
+                      b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n")
+        time.sleep(0.01)
+        split.sendall(b"{}")
+        assert split.recv(512).startswith(b"HTTP/1.1 403")
+    for key, value, status in [("Origin", "https://attacker.example", 403), ("Origin", "null", 403),
+                               ("Host", "attacker.example", 403), ("MCP-Protocol-Version", "unknown", 400),
+                               ("Content-Type", "text/plain", 415)]:
+        call(b"{}", {key: value}, status=status)
+    ping = {"method": "ping", "jsonrpc": "2.0", "id": "한글"}
+    for obj, code in [([], -32600), ({}, -32600), ({**ping, "id": {}}, -32600),
+                      ({**ping, "params": []}, -32602), ({**ping, "method": "unknown"}, -32601),
+                      ({**ping, "method": "tools/call", "params": {"name": "missing"}}, -32602)]:
+        assert call(encoded(obj))["error"]["code"] == code
+    assert call([bytes([c]) for c in encoded(ping)], encode_chunked=True)["id"] == "한글"
+    print("MCP negotiation, notifications, error codes, loopback checks and split UTF-8 chunks passed.")
+
+
 @contextmanager
 def started(command, port, folder):
     process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -48,7 +90,7 @@ def started(command, port, folder):
         key = hashlib.sha256(str(folder).upper().encode()).hexdigest()[:16].upper()
         user = ctypes.windll.user32
         user.FindWindowW.restype = ctypes.c_void_p
-        hwnd = ctypes.c_void_p(user.FindWindowW("Static", "CypSoft.DeleteNewline." + key))
+        hwnd = ctypes.c_void_p(user.FindWindowW(None, "CypSoft.DeleteNewline." + key))
         owner = ctypes.c_ulong()
         if hwnd and user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) and owner.value == process.pid:
             user.PostMessageW(hwnd, 0x0010, 0, 0)
@@ -86,8 +128,10 @@ def smoke(exe, folder):
 
     request = {"profileName": "정리", "groupName": "문서", "input": "자료\r\n검증\n📚"}
     with started(command, port, folder):
+        transport(port)
         assert json.loads(settings.read_bytes())["McpEnabled"] is True
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
+        assert len(tools) == 14
         assert tools["apply_regex_profile"]["annotations"]["readOnlyHint"]
         group = tool("upsert_regex_group", name="문서")["groupId"]
         tool("assign_regex_group", groupId=group, profileIndices=[0])
@@ -101,6 +145,26 @@ def smoke(exe, folder):
         assert "Ambiguous" in cli(ambiguous, fail=True)["error"]
         assert cli({"profileIndex": 1, "input": request["input"]})["output"] == "자료|검증|📚"
         assert before == settings.read_bytes(), "A read-only call changed the profile store"
+        assert tool("get_app_settings")["McpPort"] == port
+        tool("upsert_regex_profile", fail=True, index=0, chain=[{"regex": "("}])
+        tool("set_app_setting", fail=True, key="McpPort", value=port - 1)
+        tool("assign_regex_group", fail=True, groupId=group, profileIndices=[1, 100])
+        tool("test_regex_chain", fail=True, profileIndex="oops", index=0, input="a")
+        assert before == settings.read_bytes(), "Failed mutations changed the profile store"
+        def create(i):
+            return tool("upsert_regex_profile", name=f"Test {i}", chain=[])["index"]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            assert sorted(pool.map(create, range(12))) == list(range(2, 14))
+        assert len(tool("get_regex_profiles")["profiles"]) == 14
+        rule = {"profileIndex": 2, "chainIndex": 0}
+        tool("insert_regex_chain_item", **rule, regex="(A)(B)", replace="$2$1")
+        assert tool("test_regex_chain", profileIndex=2, input="AB")["output"] == "BA"
+        tool("update_regex_chain_item", **rule, replace="$1!")
+        assert tool("test_regex_chain", index=2, input="AB")["output"] == "A!"
+        tool("delete_regex_chain_item", **rule)
+        for i in range(13, 1, -1):
+            tool("delete_regex_profile", index=i)
+        print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
     assert cli(request)["output"] == "자료 검증 📚"
     with started(command, port, folder):
@@ -109,7 +173,13 @@ def smoke(exe, folder):
         inventory = cli()
         assert not inventory["groups"] and len(inventory["profiles"]) == 2
         assert all(p["groupId"] is None for p in inventory["profiles"])
-        tool("set_app_setting", key="McpEnabled", value=False)
+        with socket.create_connection(("127.0.0.1", port), 5) as pending:
+            pending.sendall(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n")
+            tool("set_app_setting", key="McpEnabled", value=False)
+            try:
+                assert not pending.recv(1), "Incomplete connection survived MCP shutdown"
+            except ConnectionResetError:
+                pass
         for _ in range(40):
             try:
                 with socket.create_connection(("127.0.0.1", port), 5):

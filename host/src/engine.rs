@@ -1,0 +1,380 @@
+//! The editor, clipboard, offline command and MCP all enter through transform().
+use crate::pattern::Pattern;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Rule {
+    #[serde(
+        rename = "RegexExpression",
+        alias = "regex",
+        alias = "pattern",
+        deserialize_with = "crate::data::nullable"
+    )]
+    pub pattern: String,
+    #[serde(
+        rename = "Replace",
+        alias = "replace",
+        alias = "replacement",
+        deserialize_with = "crate::data::nullable"
+    )]
+    pub replacement: String,
+}
+
+const MAX_RESULT: usize = 64 * 1024 * 1024;
+const MATCH_BUDGET: Duration = Duration::from_millis(250);
+const CHAIN_BUDGET: Duration = Duration::from_secs(2);
+static CACHE: Mutex<VecDeque<(String, Arc<Pattern>)>> = Mutex::new(VecDeque::new());
+
+fn compile(pattern: &str) -> Result<Arc<Pattern>> {
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache.iter().position(|(key, _)| key == pattern) {
+            let hit = cache.remove(i).unwrap();
+            let re = hit.1.clone();
+            cache.push_front(hit);
+            return Ok(re);
+        }
+    }
+    // Keep compilation and matching outside the cache lock.
+    let result = Arc::new(Pattern::new(pattern)?);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 12 {
+        cache.pop_back();
+    }
+    cache.push_front((pattern.into(), result.clone()));
+    Ok(result)
+}
+
+// Decode Regex.Unescape's replacement escapes before evaluating $ tokens.
+fn unescape(s: &str) -> Result<std::borrow::Cow<'_, str>> {
+    if !s.contains('\\') {
+        return Ok(s.into());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(code) = chars.next() else { break };
+        let value = match code {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'a' => '\x07',
+            'b' => '\x08',
+            'f' => '\x0c',
+            'v' => '\x0b',
+            'e' => '\x1b',
+            'c' => {
+                let v = chars
+                    .next()
+                    .context("Missing control character")?
+                    .to_ascii_uppercase();
+                ensure!(('@'..='_').contains(&v), "Invalid control escape");
+                (v as u8 - 64) as char
+            }
+            'x' | 'u' => {
+                let mut n = 0;
+                for _ in 0..if code == 'x' { 2 } else { 4 } {
+                    n = n * 16
+                        + chars
+                            .next()
+                            .and_then(|v| v.to_digit(16))
+                            .context("Invalid hexadecimal escape")?;
+                }
+                if (0xd800..=0xdbff).contains(&n) {
+                    ensure!(
+                        chars.next() == Some('\\') && chars.next() == Some('u'),
+                        "Unpaired UTF-16 surrogate"
+                    );
+                    let mut low = 0;
+                    for _ in 0..4 {
+                        low = low * 16
+                            + chars
+                                .next()
+                                .and_then(|v| v.to_digit(16))
+                                .context("Invalid low surrogate")?;
+                    }
+                    ensure!((0xdc00..=0xdfff).contains(&low), "Invalid low surrogate");
+                    n = 0x10000 + (n - 0xd800) * 1024 + low - 0xdc00;
+                }
+                char::from_u32(n).context("Invalid Unicode escape")?
+            }
+            '0'..='7' => {
+                let mut n = code.to_digit(8).unwrap();
+                for _ in 0..2 {
+                    if let Some(d) = chars.peek().and_then(|v| v.to_digit(8)) {
+                        n = n * 8 + d;
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                (n as u8) as char
+            }
+            c if c.is_alphanumeric() || c == '_' => bail!("Unrecognized replacement escape \\{c}"),
+            c => c,
+        };
+        out.push(value);
+    }
+    Ok(out.into())
+}
+
+#[derive(Debug)]
+enum Part<'a> {
+    Text(&'a str),
+    Slot(usize),
+    Before,
+    After,
+    Whole,
+}
+fn parts<'a>(compiled: &Pattern, replacement: &'a str) -> Result<Vec<Part<'a>>> {
+    let mut out = Vec::new();
+    let mut rest = replacement;
+    while let Some(d) = rest.find('$') {
+        if d != 0 {
+            out.push(Part::Text(&rest[..d]));
+        }
+        rest = &rest[d + 1..];
+        let Some(b) = rest.as_bytes().first() else {
+            out.push(Part::Text("$"));
+            break;
+        };
+        let mut used = 1;
+        let part = match b {
+            b'$' => Part::Text("$"),
+            b'&' => Part::Slot(0),
+            b'`' => Part::Before,
+            b'\'' => Part::After,
+            b'_' => Part::Whole,
+            b'+' => Part::Slot(compiled.last()),
+            b'0'..=b'9' | b'{' => {
+                let key = if *b == b'{' {
+                    if let Some(end) = rest.find('}') {
+                        used = end + 1;
+                        &rest[1..end]
+                    } else {
+                        used = 0;
+                        ""
+                    }
+                } else {
+                    used = rest.bytes().take_while(u8::is_ascii_digit).count();
+                    &rest[..used]
+                };
+                let index = compiled.slot(key)?;
+                if let Some(i) = index {
+                    Part::Slot(i)
+                } else {
+                    used = 0;
+                    Part::Text("$")
+                }
+            }
+            _ => {
+                used = 0;
+                Part::Text("$")
+            }
+        };
+        out.push(part);
+        rest = &rest[used..];
+    }
+    if !rest.is_empty() {
+        out.push(Part::Text(rest));
+    }
+    Ok(out)
+}
+
+fn append(out: &mut String, text: &str) -> Result<()> {
+    ensure!(
+        text.len() <= MAX_RESULT.saturating_sub(out.len()),
+        "Transformation result exceeds 64 MiB"
+    );
+    out.push_str(text);
+    Ok(())
+}
+
+pub fn validate(rules: &[Rule]) -> Result<()> {
+    for rule in rules {
+        if rule.pattern.is_empty() {
+            continue;
+        }
+        let compiled = compile(&rule.pattern)?;
+        let replacement = unescape(&rule.replacement)?;
+        parts(&compiled, &replacement)?;
+    }
+    Ok(())
+}
+pub fn transform(mut text: String, rules: &[Rule]) -> Result<String> {
+    let started = Instant::now();
+    for rule in rules {
+        if rule.pattern.is_empty() {
+            continue;
+        }
+        // The built-in profile needs no regex VM, scratch captures or
+        // second buffer. Each CR/LF run contracts to one ASCII space.
+        if rule.pattern == r"[\r\n]+" && matches!(rule.replacement.as_str(), "" | " ") {
+            let before = Instant::now();
+            let mut bytes = text.into_bytes();
+            let mut inside = false;
+            let mut matched = false;
+            bytes.retain_mut(|b| {
+                if matches!(*b, b'\r' | b'\n') {
+                    let first = !inside;
+                    matched = true;
+                    inside = true;
+                    *b = b' ';
+                    first && !rule.replacement.is_empty()
+                } else {
+                    inside = false;
+                    true
+                }
+            });
+            ensure!(
+                !matched || bytes.len() <= MAX_RESULT,
+                "Transformation result exceeds 64 MiB"
+            );
+            // Only single-byte ASCII code points were replaced or removed.
+            text = unsafe { String::from_utf8_unchecked(bytes) };
+            ensure!(
+                before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
+                "Regular expression timed out"
+            );
+            continue;
+        }
+        let compiled = compile(&rule.pattern)?;
+        let replacement = unescape(&rule.replacement)?;
+        let parts = parts(&compiled, &replacement)?;
+        let mut out = String::new();
+        let (mut pos, mut last) = (0, 0);
+        let mut found = false;
+        loop {
+            let before = Instant::now();
+            let caps = compiled.re.captures_from_pos(text.as_str(), pos)?;
+            ensure!(
+                before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
+                "Regular expression timed out"
+            );
+            let Some(caps) = caps else { break };
+            let m = caps.get(0).context("Missing complete match")?;
+            if !found {
+                out.reserve(text.len().min(1024 * 1024));
+                found = true;
+            }
+            append(&mut out, &text[last..m.start()])?;
+            for p in &parts {
+                let add = match *p {
+                    Part::Text(t) => t,
+                    Part::Slot(n) => compiled.capture(&caps, n),
+                    Part::Before => &text[..m.start()],
+                    Part::After => &text[m.end()..],
+                    Part::Whole => &text,
+                };
+                append(&mut out, add)?;
+            }
+            last = m.end();
+            pos = last;
+            if m.start() == last {
+                let Some(next) = text[pos..].chars().next() else {
+                    break;
+                };
+                pos += next.len_utf8();
+            }
+        }
+        if found {
+            append(&mut out, &text[last..])?;
+            text = out;
+        }
+        ensure!(
+            started.elapsed() <= CHAIN_BUDGET,
+            "Regular expression chain timed out"
+        );
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn apply(s: &str, p: &str, r: &str) -> Result<String> {
+        transform(
+            s.to_owned(),
+            &[Rule {
+                pattern: p.into(),
+                replacement: r.into(),
+            }],
+        )
+    }
+    #[test]
+    fn unicode_and_crlf() {
+        assert_eq!(
+            apply("한글\r\n\n연습🌏\r", r"[\r\n]+", " ").unwrap(),
+            "한글 연습🌏 "
+        );
+    }
+    #[test]
+    fn lookaround_and_backrefs() {
+        assert_eq!(
+            apply("ID: abc-abc, xy-xy", r"(?<=ID: )(\w+)-\1\b", "$1").unwrap(),
+            "ID: abc, xy-xy"
+        );
+    }
+    #[test]
+    fn named_then_numeric() {
+        assert_eq!(
+            apply("ab", r"(?<x>a)(b)", r"${x}-$1-$2-$$-$0-$&-$+").unwrap(),
+            "a-b-a-$-ab-ab-a"
+        );
+    }
+    #[test]
+    fn literal_and_escapes() {
+        assert_eq!(
+            apply("abc", r"(b)", r"[$`:$':$_]$7\n\t\uAC00\x20\\").unwrap(),
+            "a[a:c:abc]$7\n\t가 \\c"
+        );
+    }
+    #[test]
+    fn starter_optimization_matches_general_engine() {
+        for input in ["", "|\r가\r\n\n", "가\n\r⛵\r나", "a\r\nb\nc\rd", "안녕📚"] {
+            for replacement in ["", " "] {
+                assert_eq!(
+                    apply(input, r"[\r\n]+", replacement).unwrap(),
+                    apply(input, r"(?:\r|\n)+", replacement).unwrap()
+                );
+            }
+        }
+    }
+    #[test]
+    fn empty_matches() {
+        assert_eq!(apply("ab", ".*", "!").unwrap(), "!!");
+        assert_eq!(apply("a\nb", "^", ">").unwrap(), ">a\n>b");
+    }
+    #[test]
+    fn invalid_chain() {
+        assert!(apply("a", "(", "").is_err());
+        assert!(apply("a", "a", r"\q").is_err());
+        assert_eq!(apply("input", "", r"\q").unwrap(), "input");
+    }
+    #[test]
+    fn empty_result() {
+        assert_eq!(apply("abc", ".*", "").unwrap(), "");
+    }
+    #[test]
+    fn unicode_escapes() {
+        assert_eq!(apply("X", "X", r"\uD83D\uDE00").unwrap(), "😀");
+    }
+    #[test]
+    fn exponential_backtracking_is_limited() {
+        let s = format!("{}!", "a".repeat(120));
+        assert!(
+            apply(&s, r"^(a+)+(?=b)$", "").is_err() || apply(&s, r"^(a+)+(?=b)$", "").unwrap() == s
+        );
+    }
+}

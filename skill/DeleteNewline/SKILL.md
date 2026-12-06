@@ -1,6 +1,6 @@
 ---
 name: delete-newline
-description: Use Delete Newline 4 on Windows to normalize text or syntax with ordered .NET regex replacements, test a cleanup on examples, or organize reusable hotkey profiles into purpose-based groups. Use for requests such as 줄바꿈 정리, 구문 정형화, 반복 텍스트 변환, 정규식 프로필과 그룹 관리. Skip structural code refactors that need a language parser.
+description: Use Delete Newline 4 on Windows to normalize text or syntax with ordered regex replacements in its Rust engine, test a cleanup on examples, or organize reusable hotkey profiles into purpose-based groups. Use for requests such as 줄바꿈 정리, 구문 정형화, 반복 텍스트 변환, 정규식 프로필과 그룹 관리. Skip structural code refactors that need a language parser.
 ---
 
 # Delete Newline
@@ -11,7 +11,9 @@ The desktop and agents use the same saved profiles and ordered rules. For suppli
 
 With the MCP server connected, find the intended group and profile with `get_regex_groups` and `get_regex_profiles`. Call `apply_regex_profile` with `input` and either `profileName` or a fresh global `profileIndex`. Pass `groupName` or `groupId` to narrow the choice. If several profiles still match, ask which one to run. Return `output`, preserving whitespace and empty strings.
 
-The local helper can also list and run the same profiles without a server. Use `-List` for names, group names, indices and comments. This avoids loading unrelated test samples into the chat.
+For direct calls, run `DeleteNewline.exe --profiles` or `DeleteNewline.exe --transform` with redirected pipes. Feed UTF-8 JSON such as `{"input":"a\nb","chain":[{"regex":"[\\r\\n]+","replace":" "}]}` to `--transform` on stdin. Read the JSON `output` only on exit code 0. A saved rule uses `profileName` or `profileIndex` in place of `chain`. The MSI installs the executable in `%LOCALAPPDATA%\Programs\CypSoft\DeleteNewline`.
+
+The optional PowerShell helper can also list and run the same profiles without a server. Use `-List` for names, group names, indices and comments. This avoids loading unrelated test samples into the chat.
 
 ```powershell
 $format = Join-Path $env:USERPROFILE '.agents\skills\DeleteNewline\Invoke-DeleteNewline.ps1'
@@ -38,7 +40,7 @@ if ($result -cne '첫째 줄 둘째 줄') { throw 'Unexpected result' }
 
 For an unpacked build pass `-Executable` with the absolute path to `DeleteNewline.exe`. Pass the actual input through a variable or read the requested file as a single string. Avoid embedding untrusted text in a command. Keep private samples local and out of saved profiles unless requested.
 
-Rules run in order with .NET multiline matching. Replacement escapes are decoded by `Regex.Unescape` before substitution. In single-quoted PowerShell strings, use `'$1'` for a capture, `'$$'` for a literal dollar, `'\t'` for a tab and `'\\'` for a literal backslash. A pattern such as `'(?m)^(\d{4})-(\d{2})-(\d{2})(?=\r?$)'` with replacement `'$2/$3/$1'` reformats date-only lines without consuming CRLF. Keep matches within 250 ms and the chain within two seconds.
+Rules run in order with multiline matching in the Rust engine. Replacement escapes are decoded before capture substitution. Lookarounds, pattern backreferences, numbered captures and `${name}` replacements are supported. Test imported patterns on examples, especially .NET-specific constructs such as balancing groups. Matching works on Unicode scalar values. In single-quoted PowerShell strings, use `'$1'` for a capture, `'$$'` for a literal dollar, `'\t'` for a tab and `'\\'` for a literal backslash. A pattern such as `'(?m)^(\d{4})-(\d{2})-(\d{2})(?=\r?$)'` with replacement `'$2/$3/$1'` reformats date-only lines without consuming CRLF. Keep matches within 250 ms and the chain within two seconds.
 
 ## Reusable profiles and groups
 

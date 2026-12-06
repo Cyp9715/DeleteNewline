@@ -1317,6 +1317,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "delete-newline-host"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "fancy-regex",
+ "httparse",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "derive_more"
 version = "0.99.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1660,6 +1676,17 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

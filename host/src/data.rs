@@ -1,0 +1,652 @@
+use crate::{engine::Rule, keys::Key};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use uuid::Uuid;
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+
+pub fn nullable<'de, T: Default + Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+fn fresh_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chain {
+    #[serde(rename = "ChainItems", deserialize_with = "chain_items")]
+    pub items: Vec<Rule>,
+}
+fn chain_items<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Rule>, D::Error> {
+    Ok(Option::<Vec<Option<Rule>>>::deserialize(d)?
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect())
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Profile {
+    #[serde(skip, default = "fresh_id")]
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub hotkey_name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub hotkey_comment: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub hotkey: Key,
+    #[serde(default, deserialize_with = "nullable")]
+    pub regex_chain: Chain,
+    #[serde(default, deserialize_with = "nullable")]
+    pub input_text: String,
+    #[serde(default)]
+    pub test_input_line_ending: Option<u8>,
+}
+pub fn normalize(text: &str, ending: u8) -> String {
+    let s = text.replace("\r\n", "\n").replace('\r', "\n");
+    match ending {
+        1 => s,
+        2 => s.replace('\n', "\r"),
+        _ => s.replace('\n', "\r\n"),
+    }
+}
+pub fn detect(text: &str, legacy: bool) -> u8 {
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            return 1;
+        }
+        if b == b'\r' {
+            if text.as_bytes().get(i + 1) == Some(&b'\n') {
+                return 0;
+            }
+            if !legacy {
+                return 2;
+            }
+        }
+    }
+    0
+}
+impl Profile {
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: fresh_id(),
+            group_id: None,
+            hotkey_name: name.into(),
+            hotkey_comment: String::new(),
+            hotkey: Key::default(),
+            regex_chain: Chain::default(),
+            input_text: String::new(),
+            test_input_line_ending: None,
+        }
+    }
+    pub fn renew(&mut self) {
+        self.id = fresh_id();
+    }
+    pub fn rules(&self) -> &[Rule] {
+        &self.regex_chain.items
+    }
+    pub fn sample(&self) -> String {
+        if self.test_input_line_ending.is_none()
+            && self.input_text.contains('\r')
+            && !self.input_text.contains('\n')
+        {
+            normalize(&self.input_text, 0)
+        } else {
+            self.input_text.clone()
+        }
+    }
+    pub fn set_sample(&mut self, text: &str) {
+        let ending = self
+            .test_input_line_ending
+            .filter(|e| *e < 3)
+            .unwrap_or_else(|| detect(&self.input_text, true));
+        self.input_text = if normalize(&self.input_text, 1) == text {
+            self.sample()
+        } else {
+            normalize(text, ending)
+        };
+        self.test_input_line_ending = Some(ending);
+    }
+    pub fn dto(&self, i: usize) -> Value {
+        json!({"index":i,"groupId":self.group_id,"name":self.hotkey_name,"comment":self.hotkey_comment,"inputText":self.input_text,
+            "hotkey":self.hotkey.dto(),"chain":self.rules().iter().map(|r|json!({"regex":r.pattern,"replace":r.replacement})).collect::<Vec<_>>()})
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Settings {
+    #[serde(rename = "RegexCollection", deserialize_with = "nullable")]
+    pub profiles: Vec<Arc<Profile>>,
+    #[serde(rename = "RegexGroups", deserialize_with = "nullable")]
+    pub groups: Vec<Group>,
+    pub notification: bool,
+    pub start_on_tray: bool,
+    pub top_most: bool,
+    #[serde(rename = "AppBackgroundRequestedTheme")]
+    pub theme: String,
+    #[serde(rename = "Localization")]
+    pub language: String,
+    #[serde(rename = "McpEnabled")]
+    pub mcp: bool,
+    #[serde(rename = "McpPort")]
+    pub port: u16,
+    #[serde(skip)]
+    pub startup: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            profiles: vec![],
+            groups: vec![],
+            notification: true,
+            start_on_tray: false,
+            top_most: false,
+            theme: "Dark".into(),
+            language: crate::os::language().into(),
+            mcp: true,
+            port: 39333,
+            startup: false,
+        }
+    }
+}
+// Collect only top-level keys. This distinguishes a missing collection
+// from a deliberately emptied one without retaining a second profile tree.
+fn setting_keys(raw: &[u8]) -> Result<HashSet<String>> {
+    use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+    struct Keys;
+    impl<'de> Visitor<'de> for Keys {
+        type Value = HashSet<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a settings object")
+        }
+        fn visit_map<M: MapAccess<'de>>(
+            self,
+            mut m: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            let mut keys = HashSet::new();
+            while let Some(key) = m.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(M::Error::custom("Duplicate setting"));
+                }
+                m.next_value::<IgnoredAny>()?;
+            }
+            Ok(keys)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    let keys = de.deserialize_map(Keys)?;
+    de.end()?;
+    Ok(keys)
+}
+pub fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+impl Settings {
+    pub fn ko(&self) -> bool {
+        self.language == "ko-KR"
+    }
+    pub fn l(&self, en: &'static str, ko: &'static str) -> &'static str {
+        if self.ko() { ko } else { en }
+    }
+    pub fn starter(&self) -> Profile {
+        let mut p = Profile::new(self.l("Remove line breaks", "줄바꿈 정리"));
+        p.hotkey_comment = self
+            .l(
+                "Replace line breaks with a single space.",
+                "줄바꿈을 공백 한 칸으로 바꿉니다.",
+            )
+            .into();
+        p.hotkey = Key {
+            modifiers: 2,
+            key: 112,
+        };
+        p.regex_chain.items.push(Rule {
+            pattern: r"[\r\n]+".into(),
+            replacement: " ".into(),
+        });
+        p
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.port != 0, "McpPort must be between 1 and 65535.");
+        ensure!(
+            matches!(self.theme.as_str(), "Default" | "Light" | "Dark"),
+            "Invalid theme"
+        );
+        ensure!(
+            matches!(self.language.as_str(), "en-US" | "ko-KR"),
+            "Unsupported language"
+        );
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for g in &self.groups {
+            ensure!(
+                !g.id.is_nil() && ids.insert(g.id),
+                "Invalid or duplicate group ID"
+            );
+            ensure!(
+                !g.name.trim().is_empty() && names.insert(g.name.trim().to_lowercase()),
+                "Choose a unique group name."
+            );
+        }
+        ensure!(
+            self.profiles
+                .iter()
+                .all(|p| p.group_id.is_none_or(|g| ids.contains(&g))),
+            "Unknown profile group"
+        );
+        Ok(())
+    }
+    pub fn index(&self, id: u64) -> Result<usize> {
+        self.profiles
+            .iter()
+            .position(|p| p.id == id)
+            .context("Profile changed in another client. Reload before editing.")
+    }
+    pub fn name(&self, id: Option<Uuid>) -> Option<&str> {
+        self.groups
+            .iter()
+            .find(|g| Some(g.id) == id)
+            .map(|g| g.name.as_str())
+    }
+    pub fn group(&self, id: Uuid) -> Result<usize> {
+        self.groups
+            .iter()
+            .position(|g| g.id == id)
+            .context("Unknown groupId.")
+    }
+    pub fn upsert_group(&mut self, id: Option<Uuid>, name: &str) -> Result<Uuid> {
+        let name = name.trim();
+        ensure!(
+            !name.is_empty()
+                && !self
+                    .groups
+                    .iter()
+                    .any(|g| Some(g.id) != id && same(&g.name, name)),
+            "Choose a non-empty, unique group name."
+        );
+        if let Some(id) = id {
+            let i = self.group(id)?;
+            self.groups[i].name = name.into();
+            Ok(id)
+        } else {
+            let id = Uuid::new_v4();
+            self.groups.push(Group {
+                id,
+                name: name.into(),
+            });
+            Ok(id)
+        }
+    }
+    pub fn assign(&mut self, id: Option<Uuid>, indices: &[usize]) -> Result<()> {
+        if let Some(id) = id {
+            self.group(id)?;
+        }
+        ensure!(
+            !indices.is_empty() && indices.iter().all(|&i| i < self.profiles.len()),
+            "Invalid profile indices"
+        );
+        for &i in indices {
+            if self.profiles[i].group_id != id {
+                let p = Arc::make_mut(&mut self.profiles[i]);
+                p.group_id = id;
+                p.renew();
+            }
+        }
+        Ok(())
+    }
+    pub fn combine(&mut self, indices: &[usize]) -> Result<Uuid> {
+        ensure!(
+            indices.len() > 1
+                && indices.iter().copied().collect::<HashSet<_>>().len() == indices.len()
+                && indices
+                    .iter()
+                    .all(|&i| self.profiles.get(i).is_some_and(|p| p.group_id.is_none())),
+            "Select different ungrouped profiles"
+        );
+        let prefix = self.l("Group", "그룹");
+        let names: HashSet<_> = self.groups.iter().map(|g| g.name.to_lowercase()).collect();
+        let mut n = 1;
+        while names.contains(&format!("{prefix} {n}").to_lowercase()) {
+            n += 1;
+        }
+        let id = self.upsert_group(None, &format!("{prefix} {n}"))?;
+        self.assign(Some(id), indices)?;
+        Ok(id)
+    }
+    pub fn dissolve(&mut self, id: Uuid) -> Result<()> {
+        let i = self.group(id)?;
+        self.groups.remove(i);
+        for p in &mut self.profiles {
+            if p.group_id == Some(id) {
+                let p = Arc::make_mut(p);
+                p.group_id = None;
+                p.renew();
+            }
+        }
+        Ok(())
+    }
+    pub fn put(&mut self, index: Option<usize>, p: Profile) -> Result<Option<Key>> {
+        if let Some(g) = p.group_id {
+            self.group(g)?;
+        }
+        let prior = if let Some(i) = index {
+            Some(
+                self.profiles
+                    .get(i)
+                    .context("Invalid profile index")?
+                    .hotkey,
+            )
+        } else {
+            None
+        };
+        let changed = prior != Some(p.hotkey) && p.hotkey != Key::default();
+        if changed {
+            ensure!(
+                p.hotkey.allowed(),
+                "Choose a modifier and a non-reserved shortcut."
+            );
+            ensure!(
+                !self
+                    .profiles
+                    .iter()
+                    .enumerate()
+                    .any(|(i, old)| Some(i) != index && old.hotkey == p.hotkey),
+                "Shortcut already in use."
+            );
+        }
+        let strict = changed.then_some(p.hotkey);
+        if let Some(i) = index {
+            self.profiles[i] = Arc::new(p)
+        } else {
+            self.profiles.push(Arc::new(p))
+        }
+        Ok(strict)
+    }
+    pub fn load(path: &Path, initialize: bool) -> Result<(Self, bool)> {
+        if !path.try_exists()? {
+            let mut s = Self::default();
+            if initialize {
+                s.profiles.push(Arc::new(s.starter()));
+            }
+            return Ok((s, initialize));
+        }
+        let bytes = fs::read(path)?;
+        let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
+        let keys =
+            setting_keys(raw).context("Cannot read Settings.json. The file was left untouched.")?;
+        let mut s: Self = serde_json::from_slice(raw)?;
+        let missing = !keys.contains("RegexCollection");
+        if initialize && missing {
+            s.profiles.push(Arc::new(s.starter()));
+        }
+        s.validate()?;
+        let unknown = keys.iter().any(|k| {
+            !matches!(
+                k.as_str(),
+                "RegexCollection"
+                    | "RegexGroups"
+                    | "Notification"
+                    | "StartOnTray"
+                    | "TopMost"
+                    | "AppBackgroundRequestedTheme"
+                    | "Localization"
+                    | "StartupTask"
+                    | "McpEnabled"
+                    | "McpPort"
+            )
+        });
+        Ok((
+            s,
+            initialize && (missing || !keys.contains("McpEnabled") || unknown),
+        ))
+    }
+    pub fn import(&self, path: &Path) -> Result<Self> {
+        let bytes = fs::read(path)?;
+        let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
+        setting_keys(raw)?;
+        let v: Value = serde_json::from_slice(raw)?;
+        ensure!(v.is_object(), "Expected a settings object");
+        let mut next = self.clone();
+        if v.get("RegexCollection").is_some() {
+            next.profiles = serde_json::from_value(v["RegexCollection"].clone())?;
+            next.groups.clear();
+        }
+        if let Some(groups) = v.get("RegexGroups") {
+            next.groups = serde_json::from_value(groups.clone())?;
+        }
+        let mut any = v.get("RegexCollection").is_some() || v.get("RegexGroups").is_some();
+        for key in [
+            "Notification",
+            "StartOnTray",
+            "TopMost",
+            "AppBackgroundRequestedTheme",
+            "Localization",
+            "StartupTask",
+            "McpPort",
+            "McpEnabled",
+        ] {
+            if let Some(value) = v.get(key) {
+                if key == "McpPort" {
+                    next.port = serde_json::from_value(value.clone())?;
+                } else {
+                    next.setting(key, value)?;
+                }
+                any = true;
+            }
+        }
+        ensure!(any, "No supported settings in this file");
+        next.validate()?;
+        Ok(next)
+    }
+    pub fn setting(&mut self, key: &str, value: &Value) -> Result<Value> {
+        let boolean = || value.as_bool().context("Expected a boolean");
+        let text = || {
+            value
+                .as_str()
+                .context("Expected text")
+                .map(str::to_lowercase)
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "mcpenabled" => self.mcp = boolean()?,
+            "mcpport" | "port" => {
+                let n: u16 = serde_json::from_value(value.clone())?;
+                ensure!(n > 0, "Port must be between 1 and 65535");
+                ensure!(
+                    !self.mcp || self.port == n,
+                    "Turn MCP off before changing its port."
+                );
+                self.port = n;
+            }
+            "notification" | "enablenotification" => self.notification = boolean()?,
+            "startontray" | "enablestartontray" => self.start_on_tray = boolean()?,
+            "topmost" | "enabletopmost" => self.top_most = boolean()?,
+            "startuptask" | "enablestartuptask" => self.startup = boolean()?,
+            "theme" | "appbackgroundrequestedtheme" => {
+                self.theme = match text()?.as_str() {
+                    "dark" => "Dark",
+                    "light" => "Light",
+                    "default" => "Default",
+                    _ => bail!("Invalid theme"),
+                }
+                .into();
+                return Ok(json!(self.theme));
+            }
+            "language" | "languagetag" | "localization" => {
+                self.language = match text()?.as_str() {
+                    "ko-kr" | "한국어" => "ko-KR",
+                    "en-us" | "english" => "en-US",
+                    _ => bail!("Invalid language"),
+                }
+                .into();
+                return Ok(json!(self.language));
+            }
+            _ => bail!("Unknown setting {key}"),
+        }
+        Ok(value.clone())
+    }
+    pub fn settings_dto(&self) -> Value {
+        json!({"McpEnabled":self.mcp,"McpPort":self.port,"McpEndpoint":format!("http://127.0.0.1:{}/mcp",self.port),
+            "Notification":self.notification,"StartOnTray":self.start_on_tray,"TopMost":self.top_most,"Theme":self.theme,
+            "Language":self.language,"StartupTaskSupported":true,"StartupTask":self.startup,
+            "AvailableLanguages":[{"tag":"en-US","displayName":"English"},{"tag":"ko-KR","displayName":"한국어"}]})
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        let dir = path.parent().context("Missing settings directory")?;
+        fs::create_dir_all(dir)?;
+        let temp = dir.join(format!(".delete-newline-{}.tmp", Uuid::new_v4()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let result = (|| -> Result<()> {
+            let mut w = BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut w, self)?;
+            w.flush()?;
+            w.get_ref().sync_all()?;
+            drop(w);
+            let a = crate::os::wide(temp.as_os_str());
+            let b = crate::os::wide(path.as_os_str());
+            if unsafe {
+                MoveFileExW(
+                    a.as_ptr(),
+                    b.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_roundtrip() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let file = dir.join("Settings.json");
+        let (mut s, fresh) = Settings::load(&file, true).unwrap();
+        assert!(fresh && s.mcp);
+        assert_eq!(s.profiles[0].hotkey.display(), "Alt + F1");
+        s.language = "ko-KR".into();
+        s.profiles.push(Arc::new(Profile::new("날짜")));
+        s.profiles
+            .push(Arc::new(Profile::new("2026-01-01T00:00:00Z")));
+        s.upsert_group(None, "그룹 1").unwrap();
+        let g = s.combine(&[0, 1]).unwrap();
+        assert_eq!(s.name(Some(g)), Some("그룹 2"));
+        assert!(s.combine(&[0, 2]).is_err());
+        assert_eq!(s.groups.len(), 2);
+        s.mcp = false;
+        s.save(&file).unwrap();
+        let (mut t, dirty) = Settings::load(&file, true).unwrap();
+        assert!(!dirty && !t.mcp);
+        assert_eq!(t.profiles[0].group_id, Some(g));
+        t.dissolve(g).unwrap();
+        assert!(t.profiles[0].group_id.is_none());
+        assert_eq!(t.profiles[2].hotkey_name, "2026-01-01T00:00:00Z");
+        t.profiles.clear();
+        t.save(&file).unwrap();
+        assert!(Settings::load(&file, true).unwrap().0.profiles.is_empty());
+        fs::write(&file, b"{").unwrap();
+        assert!(Settings::load(&file, true).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn import_rejects_duplicates_and_partial_updates() {
+        let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let s = Settings::default();
+        for bad in [
+            r#"{"McpPort":1234,"McpPort":1235}"#,
+            r#"{"Notification":false,"McpPort":0}"#,
+            r#"{"RegexCollection":[null]}"#,
+            r#"{"RegexGroups":[{"Id":"00000000-0000-0000-0000-000000000000","Name":"x"}]}"#,
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert!(s.import(&file).is_err());
+            assert!(s.notification);
+        }
+        fs::write(&file, r#"{"RegexCollection":null,"McpEnabled":false}"#).unwrap();
+        let (loaded, dirty) = Settings::load(&file, true).unwrap();
+        assert!(!dirty && !loaded.mcp && loaded.profiles.is_empty());
+        fs::write(
+            &file,
+            r#"{"McpPort":41234,"Notification":false,"Localization":"ko-KR"}"#,
+        )
+        .unwrap();
+        let imported = s.import(&file).unwrap();
+        assert!(imported.ko() && !imported.notification && imported.port == 41234);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn line_endings() {
+        for (text, n) in [("a\rb", 2), ("a\nb", 1), ("a\r\nb", 0)] {
+            assert_eq!(detect(text, false), n);
+            assert_eq!(normalize("a\nb", n), text)
+        }
+        assert_eq!(detect("a\rb", true), 0);
+    }
+    #[test]
+    fn invalid_references_and_reserved_keys() {
+        let mut s = Settings::default();
+        let mut p = Profile::new("x");
+        p.group_id = Some(Uuid::new_v4());
+        assert!(s.put(None, p.clone()).is_err());
+        p.group_id = None;
+        p.hotkey = Key {
+            modifiers: 1,
+            key: 67,
+        };
+        assert!(s.put(None, p).is_err());
+        assert!(s.profiles.is_empty());
+    }
+    #[test]
+    fn port_policy() {
+        let mut s = Settings::default();
+        assert!(s.setting("McpPort", &json!(80)).is_err());
+        s.setting("McpEnabled", &json!(false)).unwrap();
+        for x in [
+            json!(0),
+            json!(-1),
+            json!(65536),
+            json!(5.5),
+            json!("39333"),
+        ] {
+            assert!(s.setting("McpPort", &x).is_err());
+        }
+    }
+}
