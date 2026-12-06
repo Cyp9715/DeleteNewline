@@ -10,7 +10,7 @@ use gpui_component::{
     Root, Theme, ThemeMode,
     input::{InputEvent, InputState},
 };
-use model::Selection;
+use model::{CardId, Selection};
 use protocol::{Group, Profile, Response, Rule, Sender, Settings};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -260,11 +260,14 @@ impl Editor {
                 }
                 let current = self.form.as_ref().map(|f| f.id);
                 self.profiles = profiles;
-                self.selection.ids.retain(|id| {
-                    self.profiles
-                        .iter()
-                        .any(|p| p.id == *id && p.group == self.current_group)
-                });
+                self.selection.retain_visible(
+                    &self.profiles,
+                    &self.groups,
+                    self.current_group.as_deref(),
+                );
+                if self.selection.is_empty() && matches!(self.popup, Some(Popup::Context(_))) {
+                    self.popup = None;
+                }
                 if let Some(id) = focus {
                     self.page = Page::Grid;
                     self.selection.single(id);
@@ -365,14 +368,6 @@ impl Editor {
         cx.notify();
     }
 
-    fn visible(&self) -> Vec<u64> {
-        self.profiles
-            .iter()
-            .filter(|p| p.group == self.current_group)
-            .map(|p| p.id)
-            .collect()
-    }
-
     fn enter_group(&mut self, group: Option<String>, w: &mut Window, cx: &mut Cx) {
         self.current_group = group;
         self.selection = Selection::default();
@@ -380,13 +375,22 @@ impl Editor {
         self.navigate(Page::Grid, w, cx);
     }
 
-    fn choose(&mut self, id: u64, m: Modifiers, w: &mut Window, cx: &mut Cx) {
+    fn choose(&mut self, id: CardId, m: Modifiers, w: &mut Window, cx: &mut Cx) {
         self.flush(cx);
         self.page = Page::Grid;
         self.stop_recording(w, cx);
         w.focus(&self.root);
-        self.selection
-            .select(&self.visible(), id, m.control, m.shift);
+        // A range follows the displayed order, where a collapsed group counts
+        // once and an empty group is still selectable. Ordinary clicks need no list.
+        let order = if m.shift {
+            model::tiles(&self.profiles, &self.groups, self.current_group.as_deref())
+                .iter()
+                .map(model::Tile::id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.selection.select(&order, id, m.control, m.shift);
         cx.notify();
     }
 
@@ -525,7 +529,7 @@ impl Editor {
             }
         } else if key == "escape" {
             if self.page == Page::Grid {
-                if self.selection.ids.is_empty() && self.current_group.is_some() {
+                if self.selection.is_empty() && self.current_group.is_some() {
                     self.enter_group(None, w, cx);
                 } else {
                     self.selection = Selection::default();
@@ -538,7 +542,7 @@ impl Editor {
         } else if key == "delete"
             && self.root.is_focused(w)
             && self.page == Page::Grid
-            && !self.selection.ids.is_empty()
+            && !self.selection.is_empty()
         {
             self.delete(w, cx);
         } else {
@@ -549,25 +553,30 @@ impl Editor {
     }
 
     fn delete(&mut self, w: &mut Window, cx: &mut Cx) {
-        let mut ids = self.selection.ids.clone();
-        if ids.is_empty()
-            && let Some(f) = &self.form
-        {
-            ids.insert(f.id);
-        }
-        if ids.is_empty() {
+        if self.selection.is_empty() {
             return;
         }
         self.flush(cx);
-        let title = if self.settings.ko {
-            format!("프로필 {}개를 삭제할까요?", ids.len())
-        } else {
-            format!("Delete {} profile(s)?", ids.len())
+        let ids = self.selection.deletion_ids(&self.profiles);
+        let groups = self.selection.groups.clone();
+        let count = groups.len();
+        let title = match (count, self.settings.ko) {
+            (0, true) => format!("프로필 {}개를 삭제할까요?", ids.len()),
+            (0, false) => format!("Delete {} profile(s)?", ids.len()),
+            (_, true) => format!("그룹 {count}개와 프로필 총 {}개를 삭제할까요?", ids.len()),
+            (_, false) => format!(
+                "Delete {count} group(s) and {} profile(s) in total?",
+                ids.len()
+            ),
         };
+        let warning = (count > 0).then(|| self.l(
+            "This also deletes all profiles and shortcuts in the selected groups. This cannot be undone.",
+            "선택한 그룹에 속한 프로필과 단축키도 모두 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
+        ));
         let answer = w.prompt(
             PromptLevel::Warning,
             &title,
-            None,
+            warning,
             &[
                 PromptButton::ok(self.l("Delete", "삭제")),
                 PromptButton::cancel(self.l("Cancel", "취소")),
@@ -576,7 +585,9 @@ impl Editor {
         );
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update(cx, |s, _| s.send(json!({"op":"delete","ids":ids})));
+                let _ = this.update(cx, |s, _| {
+                    s.send(json!({"op":"delete","ids":ids,"groups":groups}))
+                });
             }
         })
         .detach();

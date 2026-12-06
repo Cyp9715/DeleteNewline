@@ -9,6 +9,7 @@ use crate::{
     os,
 };
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -21,6 +22,7 @@ use std::{
     },
     thread,
 };
+use uuid::Uuid;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 type Preview = (u64, Arc<Profile>);
@@ -121,6 +123,49 @@ fn indices(s: &Settings, a: &Value) -> Result<Vec<usize>> {
         })
         .collect()
 }
+#[derive(Deserialize)]
+struct DeleteSelection {
+    ids: Vec<u64>,
+    #[serde(default)]
+    groups: Vec<Uuid>,
+}
+
+// The editor confirms a snapshot of all affected profiles. Never expand
+// a group here: MCP may have added a member while the prompt was open.
+fn delete_selection(s: &mut Settings, a: &Value) -> Result<()> {
+    let request = DeleteSelection::deserialize(a)?;
+    let ids: HashSet<_> = request.ids.iter().copied().collect();
+    let groups: HashSet<_> = request.groups.iter().copied().collect();
+    ensure!(
+        (!ids.is_empty() || !groups.is_empty())
+            && ids.len() == request.ids.len()
+            && groups.len() == request.groups.len(),
+        "Invalid selection."
+    );
+    let changed = s.l(
+        "The selection changed. Nothing was deleted. Select the items again.",
+        "선택한 항목이 변경되어 삭제하지 않았습니다. 다시 선택하세요.",
+    );
+    ensure!(
+        s.groups.iter().filter(|g| groups.contains(&g.id)).count() == groups.len(),
+        changed
+    );
+    let mut found = 0;
+    for p in &s.profiles {
+        let selected = ids.contains(&p.id);
+        found += usize::from(selected);
+        if !groups.is_empty()
+            && let Some(group) = p.group_id
+        {
+            ensure!(groups.contains(&group) == selected, changed);
+        }
+    }
+    ensure!(found == ids.len(), changed);
+    s.profiles.retain(|p| !ids.contains(&p.id));
+    s.groups.retain(|g| !groups.contains(&g.id));
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Edit {
     pub focus: Option<u64>,
@@ -148,13 +193,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
             ensure!(order.len() == s.profiles.len(), "The profile list changed.");
             s.profiles = order.into_iter().map(|i| s.profiles[i].clone()).collect();
         }
-        "delete" => {
-            let mut remove = indices(s, a)?;
-            remove.sort_unstable();
-            for i in remove.into_iter().rev() {
-                s.profiles.remove(i);
-            }
-        }
+        "delete" => delete_selection(s, a)?,
         "new" => {
             let mut p = Profile::new(s.l("New Hotkey", "새 단축키"));
             p.group_id = group()?;
@@ -208,6 +247,64 @@ mod tests {
         .unwrap();
         assert_eq!(v["output"], "a b");
     }
+    #[test]
+    fn deleting_groups_and_profiles_preserves_the_other_groups_and_order() {
+        let mut s = Settings::default();
+        let a = s.upsert_group(None, "A").unwrap();
+        let b = s.upsert_group(None, "B").unwrap();
+        let keep = s.upsert_group(None, "Keep").unwrap();
+        let ids = [None, Some(a), Some(keep), Some(b), None, Some(a)].map(|g| {
+            change(&mut s, "new", &json!({"group":g}))
+                .unwrap()
+                .focus
+                .unwrap()
+        });
+        let request = json!({"groups":[a,b], "ids":[ids[1],ids[3],ids[4],ids[5]]});
+        change(&mut s, "delete", &request).unwrap();
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].id, keep);
+        assert_eq!(
+            s.profiles.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [ids[0], ids[2]]
+        );
+        assert_eq!(s.profiles[1].group_id, Some(keep));
+        s.validate().unwrap();
+        change(&mut s, "delete", &json!({"ids":[ids[2]]})).unwrap();
+        assert_eq!(s.groups.len(), 1);
+        change(&mut s, "delete", &json!({"groups":[keep],"ids":[]})).unwrap();
+        assert!(s.groups.is_empty());
+        assert_eq!(s.profiles[0].id, ids[0]);
+    }
+
+    #[test]
+    fn stale_or_incomplete_deletions_do_not_partially_apply() {
+        let mut s = Settings::default();
+        let g = s.upsert_group(None, "Docs").unwrap();
+        let first = change(&mut s, "new", &json!({"group":g}))
+            .unwrap()
+            .focus
+            .unwrap();
+        let separate = change(&mut s, "new", &json!({})).unwrap().focus.unwrap();
+        let snapshot = json!({"groups":[g],"ids":[separate,first]});
+        let added = change(&mut s, "new", &json!({"group":g}))
+            .unwrap()
+            .focus
+            .unwrap();
+        let before = state(&s, None, |_| false);
+        for request in [
+            snapshot,
+            json!({"groups":[g],"ids":[]}),
+            json!({"groups":[g,g],"ids":[first,added]}),
+            json!({"groups":[Uuid::new_v4()],"ids":[separate]}),
+            json!({"groups":[g],"ids":[first,added,u64::MAX]}),
+            json!({"ids":[separate,separate]}),
+            json!({"ids":[]}),
+        ] {
+            assert!(change(&mut s, "delete", &request).is_err());
+            assert_eq!(state(&s, None, |_| false), before);
+        }
+    }
+
     #[test]
     fn drop_reorder_and_stale_edits() {
         let mut s = Settings::default();

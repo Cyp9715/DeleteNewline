@@ -1,6 +1,8 @@
 use super::*;
 use crate::model::{self, ProfileDrag, Tile};
 
+const TILE_WIDTH: f32 = 320.;
+
 impl Editor {
     pub(super) fn active_group(&self) -> Option<&Group> {
         let id = self.current_group.as_ref()?;
@@ -116,7 +118,6 @@ impl Editor {
         &self,
         p: &Profile,
         selection: &Option<Arc<[u64]>>,
-        width: f32,
         c: Palette,
         cx: &mut Cx,
     ) -> Stateful<Div> {
@@ -140,7 +141,7 @@ impl Editor {
             .id(("profile", id))
             .relative()
             .gap(px(7.))
-            .w(px(width))
+            .w(px(TILE_WIDTH))
             .h(px(96.))
             .flex_shrink_0()
             .p(px(13.))
@@ -169,25 +170,30 @@ impl Editor {
             )
             .child(label(p.note.clone(), c.muted).text_size(px(12.)).truncate())
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
                 let m = e.modifiers();
                 if e.click_count() >= 2 && !m.control && !m.shift {
                     s.open(id, w, cx);
                 } else {
-                    s.choose(id, m, w, cx);
+                    s.choose(CardId::Profile(id), m, w, cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     if !s.selection.ids.contains(&id) {
-                        s.choose(id, Modifiers::default(), w, cx);
+                        s.choose(CardId::Profile(id), Modifiers::default(), w, cx);
                     }
                     s.popup = Some(Popup::Context(e.position));
                     cx.notify();
                 }),
             )
-            .on_drag(drag, move |_, _, _, cx| {
-                cx.new(|_| DragLabel(drag_name.clone()))
+            // A mixed selection cannot be dragged into another folder. Never
+            // move only the profiles while leaving selected groups behind.
+            .when(!selected || self.selection.groups.is_empty(), |x| {
+                x.on_drag(drag, move |_, _, _, cx| {
+                    cx.new(|_| DragLabel(drag_name.clone()))
+                })
             })
             .drag_over::<ProfileDrag>(move |x, drag, _, _| {
                 if drag.ids().binary_search(&id).is_ok() {
@@ -219,10 +225,11 @@ impl Editor {
         &self,
         g: &Group,
         members: &[&Profile],
-        width: f32,
         c: Palette,
         cx: &mut Cx,
     ) -> Stateful<Div> {
+        let selected = self.selection.groups.contains(&g.id);
+        let context_id = g.id.clone();
         let open_id = g.id.clone();
         let group = g.id.clone();
         let count = members.len();
@@ -275,15 +282,15 @@ impl Editor {
         }
         row()
             .id(SharedString::from(format!("folder-{group}")))
-            .w(px(width))
+            .w(px(TILE_WIDTH))
             .h(px(96.))
             .flex_shrink_0()
             .p(px(13.))
             .gap(px(13.))
             .rounded(px(6.))
             .bg(c.panel)
-            .border_1()
-            .border_color(c.border)
+            .border_color(if selected { c.accent } else { c.border })
+            .border(px(if selected { 2. } else { 1. }))
             .cursor_pointer()
             .hover(move |x| x.bg(c.hover))
             .child(preview)
@@ -311,7 +318,30 @@ impl Editor {
                     )
                     .child(label(caption, c.muted).text_size(px(12.)).truncate()),
             )
-            .on_click(cx.listener(move |s, _, w, cx| s.enter_group(Some(open_id.clone()), w, cx)))
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                let m = e.modifiers();
+                if m.control || m.shift {
+                    s.choose(CardId::Group(open_id.clone()), m, w, cx);
+                } else {
+                    s.enter_group(Some(open_id.clone()), w, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if !s.selection.groups.contains(&context_id) {
+                        s.choose(
+                            CardId::Group(context_id.clone()),
+                            Modifiers::default(),
+                            w,
+                            cx,
+                        );
+                    }
+                    s.popup = Some(Popup::Context(e.position));
+                    cx.notify();
+                }),
+            )
             .drag_over::<ProfileDrag>(move |style, _, _, _| style.bg(c.tint).border_color(c.accent))
             .on_drop(
                 cx.listener(move |s, drag: &ProfileDrag, _, cx| {
@@ -320,12 +350,9 @@ impl Editor {
             )
     }
 
-    pub(super) fn grid(&self, w: &Window, c: Palette, cx: &mut Cx) -> Div {
+    pub(super) fn grid(&self, c: Palette, cx: &mut Cx) -> Div {
         let items = model::tiles(&self.profiles, &self.groups, self.current_group.as_deref());
         let selection = self.selection.drag_selection();
-        let available = f32::from(w.viewport_size().width) - 46.;
-        let columns = (available / 304.).floor().max(1.);
-        let width = (available / columns - 9.).clamp(235., 410.);
         let mut cards = div()
             .flex()
             .flex_wrap()
@@ -337,8 +364,8 @@ impl Editor {
         let empty = items.is_empty();
         for item in items {
             cards = cards.child(match item {
-                Tile::Single(p) => self.single_tile(p, &selection, width, c, cx),
-                Tile::Folder(g, items) => self.folder_tile(g, &items, width, c, cx),
+                Tile::Single(p) => self.single_tile(p, &selection, c, cx),
+                Tile::Folder(g, items) => self.folder_tile(g, &items, c, cx),
             });
         }
         let grouped = self.current_group.is_some();
@@ -354,8 +381,14 @@ impl Editor {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(18.))
-                    .pt(px(4.))
                     .pb(px(98.))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if !s.selection.is_empty() {
+                            s.selection = Selection::default();
+                            w.focus(&s.root);
+                            cx.notify();
+                        }
+                    }))
                     .when(empty, |x| {
                         x.child(
                             col()
@@ -409,16 +442,60 @@ impl Editor {
                 )
             })
             .child(
-                div().absolute().bottom(px(24.)).right(px(24.)).child(
-                    action("add", c)
-                        .size(px(56.))
-                        .rounded_full()
-                        .shadow_md()
-                        .child(icon("\u{e710}").text_size(px(20.)))
-                        .on_click(cx.listener(|s, _, _, _| {
-                            s.send(json!({"op":"new","group":s.current_group}))
-                        })),
-                ),
+                row()
+                    .absolute()
+                    .bottom(px(24.))
+                    .right(px(24.))
+                    .gap(px(12.))
+                    .when(!self.selection.is_empty(), |x| {
+                        let count = self.selection.len();
+                        let caption = if self.settings.ko {
+                            format!("{count}개 선택")
+                        } else {
+                            format!("{count} selected")
+                        };
+                        let tip = self.l("Delete selection", "선택 항목 삭제");
+                        x.child(
+                            row()
+                                .occlude()
+                                .bg(c.panel)
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(c.border)
+                                .h(px(40.))
+                                .pl(px(12.))
+                                .pr(px(4.))
+                                .gap(px(8.))
+                                .child(label(caption, c.ink))
+                                .child(
+                                    small("remove-selected", "\u{e74d}", c)
+                                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                                        .on_click(cx.listener(|s, _, w, cx| s.delete(w, cx))),
+                                ),
+                        )
+                    })
+                    .child({
+                        let tip = self.l("Settings", "설정");
+                        small("settings", "\u{e713}", c)
+                            .occlude()
+                            .size(px(40.))
+                            .bg(c.panel)
+                            .border_1()
+                            .border_color(c.border)
+                            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                            .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx)))
+                    })
+                    .child(
+                        action("add", c)
+                            .occlude()
+                            .size(px(56.))
+                            .rounded_full()
+                            .shadow_md()
+                            .child(icon("\u{e710}").text_size(px(20.)))
+                            .on_click(cx.listener(|s, _, _, _| {
+                                s.send(json!({"op":"new","group":s.current_group}))
+                            })),
+                    ),
             )
     }
 
@@ -517,6 +594,17 @@ impl Editor {
             }
             Popup::Context(pos) => {
                 let size = w.viewport_size();
+                let profiles_only = self.selection.groups.is_empty();
+                let one_group = (self.selection.len() == 1)
+                    .then(|| self.selection.groups.first().cloned())
+                    .flatten();
+                let delete = if one_group.is_some() {
+                    self.l("Delete group", "그룹 삭제")
+                } else if profiles_only {
+                    self.l("Remove", "삭제")
+                } else {
+                    self.l("Delete selection", "선택 항목 삭제")
+                };
                 overlay.child(
                     surface
                         .absolute()
@@ -525,7 +613,7 @@ impl Editor {
                         .w(px(178.))
                         .p(px(5.))
                         .gap_1()
-                        .when(self.selection.ids.len() == 1, |x| {
+                        .when(profiles_only && self.selection.ids.len() == 1, |x| {
                             x.child(
                                 button("edit", c)
                                     .justify_start()
@@ -538,22 +626,37 @@ impl Editor {
                                     })),
                             )
                         })
-                        .child(
-                            button("move-selected", c)
-                                .justify_start()
-                                .child(icon("\u{e8b7}"))
-                                .child(self.l("Move to group", "그룹 이동"))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.popup = Some(Popup::Move);
-                                    cx.notify();
-                                })),
-                        )
+                        .when_some(one_group, |x, id| {
+                            x.child(
+                                button("ungroup", c)
+                                    .justify_start()
+                                    .child(icon("\u{e8a7}"))
+                                    .child(self.l("Ungroup", "그룹 해제"))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.popup = None;
+                                        s.remove_group(&id, w, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(profiles_only, |x| {
+                            x.child(
+                                button("move-selected", c)
+                                    .justify_start()
+                                    .child(icon("\u{e8b7}"))
+                                    .child(self.l("Move to group", "그룹 이동"))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.popup = Some(Popup::Move);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             button("delete", c)
                                 .justify_start()
                                 .text_color(c.danger)
                                 .child(icon("\u{e74d}"))
-                                .child(self.l("Remove", "삭제"))
+                                .child(delete)
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.popup = None;
                                     s.delete(w, cx);

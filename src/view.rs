@@ -146,7 +146,7 @@ impl Editor {
             .flex_shrink_0()
             .gap(px(10.))
             .px(px(22.))
-            .h(px(if heading.is_empty() { 44. } else { 64. }))
+            .h(px(64.))
             .when(
                 self.page == Page::Grid && self.current_group.is_some(),
                 |x| x.child(self.group_back_button(c, cx)),
@@ -178,28 +178,6 @@ impl Editor {
                             .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
                     )
                 })
-                .when(!self.selection.ids.is_empty(), |x| {
-                    x.child(label(
-                        if self.settings.ko {
-                            format!("{}개 선택", self.selection.ids.len())
-                        } else {
-                            format!("{} selected", self.selection.ids.len())
-                        },
-                        c.muted,
-                    ))
-                    .child(
-                        small("remove-selected", "\u{e74d}", c)
-                            .on_click(cx.listener(|s, _, w, cx| s.delete(w, cx))),
-                    )
-                })
-            })
-            .when(self.page == Page::Grid, |x| {
-                let caption = self.l("Settings", "설정");
-                x.child(
-                    small("settings", "\u{e713}", c)
-                        .tooltip(move |w, cx| Tooltip::new(caption).build(w, cx))
-                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
-                )
             })
             .when(self.page == Page::Detail, |x| {
                 x.when(!saving, |x| x.child(icon("\u{e73e}").text_color(c.good)))
@@ -218,13 +196,10 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let c = Palette::new(cx);
-        let mut body = col()
-            .relative()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .bg(c.bg)
-            .child(self.header(c, cx));
+        let mut body = col().relative().h_full().flex_1().min_w_0().bg(c.bg).when(
+            self.page != Page::Grid || self.current_group.is_some(),
+            |x| x.child(self.header(c, cx)),
+        );
         if let Some((text, error)) = &self.notice {
             body = body.child(
                 row()
@@ -259,7 +234,7 @@ impl Render for Editor {
             );
         }
         if self.page == Page::Grid {
-            body = body.child(self.grid(w, c, cx));
+            body = body.child(self.grid(c, cx));
         } else {
             let mut content = col()
                 .id("content")
