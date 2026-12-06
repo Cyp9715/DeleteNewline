@@ -23,6 +23,62 @@ fn line(name: &'static str, element: impl IntoElement) -> Div {
 }
 
 impl Editor {
+    fn shortcut_row(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
+        let profile = self.profiles.iter().find(|p| p.id == f.id);
+        let key = profile.map_or("", |p| p.shortcut.as_str());
+        let caption = if self.recording {
+            self.l("Press a shortcut…", "단축키를 누르세요…")
+        } else if key.is_empty() {
+            self.l("Click to set a shortcut", "클릭하여 단축키 지정")
+        } else {
+            key
+        };
+        let color = if self.recording {
+            c.accent
+        } else if profile.is_some_and(|p| p.failed) {
+            c.danger
+        } else if key.is_empty() {
+            c.muted
+        } else {
+            c.ink
+        };
+        let clear = self.l("Clear shortcut", "단축키 해제");
+        let controls = row()
+            .gap_1()
+            .child(
+                button("record", c)
+                    .track_focus(&self.recorder)
+                    .min_w_0()
+                    .flex_1()
+                    .bg(c.bg)
+                    .border_1()
+                    .border_color(if self.recording { c.accent } else { c.border })
+                    .text_color(color)
+                    .child(div().truncate().child(caption.to_owned()))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.recording = !s.recording;
+                        if s.recording {
+                            w.focus(&s.recorder);
+                        } else {
+                            w.focus(&s.root);
+                        }
+                        s.record_state(w);
+                        cx.notify();
+                    })),
+            )
+            .when(!key.is_empty(), |x| {
+                x.child(
+                    small("clear-key", "\u{e711}", c)
+                        .tooltip(move |w, cx| Tooltip::new(clear).build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| s.set_shortcut(0, 0, w, cx))),
+                )
+            });
+        card(c)
+            .py(px(10.))
+            .mb(px(9.))
+            .child(line(self.l("Shortcut", "단축키"), controls))
+    }
+
     pub(super) fn details(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
         let mut rules = card(c).gap(px(6.)).child(hint(
             self.l(
@@ -109,9 +165,10 @@ impl Editor {
             );
         }
         col().w_full().max_w(px(900.)).flex_shrink_0().gap(px(5.))
+            .child(self.shortcut_row(f,c,cx))
             .child(title(self.l("Regex chain","정규식 체인")).ml(px(3.)).mb(px(2.))).child(rules)
             .child(button("add-rule",c).h(px(49.)).bg(c.panel).border_1().border_color(c.border)
-                .child(icon("\u{e710}")).child(self.l("Add regex item","정규식 항목 추가"))
+                .child(svg().path(icons::ADD).size(px(18.)).text_color(c.ink)).child(self.l("Add regex item","정규식 항목 추가"))
                 .on_click(cx.listener(|s,_,w,cx|{
                     if let Some(f)=s.form.as_mut(){
                         let pair=rule_fields(&Rule::default(),w,cx);

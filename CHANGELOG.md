@@ -2,8 +2,8 @@
 
 ## 4.0.0 — 2026-12-06
 
-- Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons for settings and new profiles.
-- Edit the regex name, description, shortcut and group together. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
+- Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons with Phosphor icons for settings and new profiles.
+- Assign or clear shortcuts directly above the regex chain. Keep group selection in the name and description dialog. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
 - Show orange dashed sources and solid destinations for card and rule drags. Remove a group when its last member leaves. Keep Ungroup in the group context menu.
 - Replace notification balloons and native confirmation prompts with themed popups. Notifications count down for five seconds and fade over the last two. Confirmations wait for a choice.
 - Restore window position, size and maximized state when reopening from the tray.

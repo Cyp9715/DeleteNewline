@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod countdown;
+mod icons;
 mod model;
 mod platform;
 mod protocol;
@@ -61,7 +62,6 @@ enum Popup {
         target: CardId,
         name: Field,
         description: Field,
-        shortcut: Option<(u32, u32, String)>,
         group_id: Option<String>,
         choices: Option<ScrollHandle>,
         submitting: bool,
@@ -705,21 +705,15 @@ impl Editor {
         cx.notify();
     }
 
-    fn set_shortcut(&mut self, key: u32, modifiers: u32, name: &str, w: &mut Window, cx: &mut Cx) {
+    fn set_shortcut(&mut self, key: u32, modifiers: u32, w: &mut Window, cx: &mut Cx) {
         self.stop_recording(w, cx);
-        if let Some(Popup::Metadata { shortcut, .. }) = &mut self.popup {
-            let mut parts = ["Ctrl", "Alt", "Shift", "Win"]
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| modifiers & (1 << i) != 0)
-                .map(|(_, v)| v)
-                .collect::<Vec<_>>();
-            let name = name.to_uppercase();
-            parts.push(&name);
-            *shortcut = Some((key, modifiers, parts.join(" + ")));
-        }
         w.focus(&self.root);
-        cx.notify();
+        // Keep any pending chain edit ahead of the hotkey change on the
+        // pipe. Only show the binding that Windows actually accepted.
+        self.flush(cx);
+        if let Some(f) = &self.form {
+            self.send(json!({"op":"shortcut","id":f.id,"key":key,"modifiers":modifiers}));
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
@@ -737,7 +731,7 @@ impl Editor {
                     | (m.shift as u32) << 2
                     | (m.platform as u32) << 3;
                 if mods != 0 {
-                    self.set_shortcut(vk, mods, key, w, cx);
+                    self.set_shortcut(vk, mods, w, cx);
                 } else {
                     self.notify_user(
                         self.l(
@@ -899,7 +893,7 @@ impl Editor {
 
 fn main() {
     let (sender, inbox) = protocol::connect();
-    Application::new().run(move |cx| {
+    Application::new().with_assets(icons::Icons).run(move |cx| {
         gpui_component::init(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

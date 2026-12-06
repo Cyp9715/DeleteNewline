@@ -429,6 +429,44 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_and_group_can_be_edited_independently() {
+        let mut s = Settings::default();
+        let g = s.upsert_group(None, "Docs", None).unwrap();
+        let profile = s.starter();
+        let id = profile.id;
+        s.put(None, profile).unwrap();
+        let original = state(&s, None, |_| false);
+        let edit = change(
+            &mut s,
+            "shortcut",
+            &json!({"id":id,"key":113,"modifiers":2}),
+        )
+        .unwrap();
+        assert_eq!(edit.strict.unwrap().display(), "Alt + F2");
+        assert_eq!(s.profiles[0].group_id, None);
+        change(
+            &mut s,
+            "metadata",
+            &json!({"id":id,"name":"PDF","note":"Text","group":g}),
+        )
+        .unwrap();
+        let p = &s.profiles[0];
+        assert_eq!(p.hotkey.display(), "Alt + F2");
+        assert_eq!(p.group_id, Some(g));
+        assert_eq!(state(&s, None, |_| true)["profiles"][0]["failed"], true);
+        change(&mut s, "shortcut", &json!({"id":id,"key":0,"modifiers":0})).unwrap();
+        let changed = state(&s, None, |_| false);
+        let p = &changed["profiles"][0];
+        assert_eq!(p["shortcut"], "");
+        assert_eq!(p["group"], g.to_string());
+        assert_eq!(p["name"], "PDF");
+        assert_eq!(p["note"], "Text");
+        for key in ["input", "rules"] {
+            assert_eq!(p[key], original["profiles"][0][key]);
+        }
+    }
+
+    #[test]
     fn metadata_is_atomic_and_keeps_rules_when_a_profile_changes_groups() {
         let mut s = Settings::default();
         let old = s.upsert_group(None, "Old", None).unwrap();

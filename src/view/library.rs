@@ -4,8 +4,27 @@ use crate::model::{self, CardDrag, DropAction, Tile};
 const TILE_WIDTH: f32 = 320.;
 const GAP: f32 = 8.;
 const GRID_INSET: f32 = 18.;
-const ADD_SIZE: f32 = 48.;
+const BUTTON_SIZE: f32 = 42.;
 const TILE_RADIUS: f32 = 5.;
+
+fn grid_button(id: &'static str, path: &'static str, size: f32, c: Palette) -> Stateful<Div> {
+    row()
+        .id(id)
+        .absolute()
+        .bottom(px(GRID_INSET))
+        .occlude()
+        .size(px(BUTTON_SIZE))
+        .rounded_full()
+        .justify_center()
+        .cursor_pointer()
+        .bg(c.panel)
+        .border_1()
+        .border_color(c.accent.opacity(0.28))
+        .shadow_sm()
+        .hover(move |x| x.bg(c.tint).border_color(c.accent.opacity(0.55)))
+        .active(move |x| x.bg(c.hover).border_color(c.accent))
+        .child(svg().path(path).size(px(size)).text_color(c.accent))
+}
 
 impl Editor {
     // GPUI adds the Windows frame outside this two-column client area.
@@ -17,6 +36,7 @@ impl Editor {
     }
 
     pub(super) fn edit_metadata(&mut self, target: CardId, w: &mut Window, cx: &mut Cx) {
+        self.stop_recording(w, cx);
         let (name, description) = match &target {
             CardId::Group(id) => {
                 let Some(group) = self.groups.iter().find(|g| g.id == *id) else {
@@ -44,7 +64,6 @@ impl Editor {
             CardId::Group(_) => None,
         };
         self.popup = Some(Popup::Metadata {
-            shortcut: None,
             group_id,
             choices: None,
             submitting: false,
@@ -58,7 +77,6 @@ impl Editor {
     pub(crate) fn submit_metadata(&mut self, w: &mut Window, cx: &mut Cx) {
         self.stop_recording(w, cx);
         let Some(Popup::Metadata {
-            shortcut,
             group_id,
             choices: None,
             submitting: false,
@@ -100,8 +118,7 @@ impl Editor {
                 self.send(json!({"op":"group","group":id,"name":name,"description":description}));
             }
             CardId::Profile(id) => {
-                let command = json!({"op":"metadata","id":id,"name":name,"note":description,"group":group_id,
-                    "key":shortcut.as_ref().map(|v|v.0),"modifiers":shortcut.as_ref().map(|v|v.1)});
+                let command = json!({"op":"metadata","id":id,"name":name,"note":description,"group":group_id});
                 self.flush(cx);
                 if let Some(Popup::Metadata { submitting, .. }) = &mut self.popup {
                     *submitting = true;
@@ -567,7 +584,7 @@ impl Editor {
                     .px(px(GRID_INSET))
                     // Let the last row scroll clear of the floating buttons
                     // without reserving a footer or changing the grid width.
-                    .pb(px(GRID_INSET + ADD_SIZE + GAP))
+                    .pb(px(GRID_INSET + BUTTON_SIZE + GAP))
                     .when(self.current_group.is_none(), |x| x.pt(px(GRID_INSET)))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
@@ -606,31 +623,15 @@ impl Editor {
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
-                    action("settings", c)
-                        .absolute()
+                    grid_button("settings", icons::SETTINGS, 22., c)
                         .left(px(GRID_INSET))
-                        .bottom(px(GRID_INSET))
-                        .occlude()
-                        .px_0()
-                        .size(px(ADD_SIZE))
-                        .rounded_full()
-                        .shadow_md()
-                        .child(icon("\u{e713}").text_size(px(18.)))
                         .tooltip(move |w, cx| Tooltip::new(settings_tip).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
                 )
                 .child(
-                    action("add", c)
-                        .absolute()
-                        .bottom(px(GRID_INSET))
+                    grid_button("add", icons::ADD, 24., c)
                         .right(px(GRID_INSET))
-                        .occlude()
-                        .px_0()
-                        .size(px(ADD_SIZE))
-                        .rounded_full()
-                        .shadow_md()
                         .tooltip(move |w, cx| Tooltip::new(add_tip).build(w, cx))
-                        .child(icon("\u{e710}").text_size(px(20.)))
                         .on_click(cx.listener(|s, _, _, _| {
                             s.send(json!({"op":"new","group":s.current_group}))
                         })),
@@ -714,7 +715,6 @@ impl Editor {
                 )
             }
             Popup::Metadata {
-                shortcut,
                 group_id,
                 choices: None,
                 target,
@@ -732,22 +732,6 @@ impl Editor {
                     self.l("Group name", "그룹 이름")
                 } else {
                     self.l("Regex name", "정규식 이름")
-                };
-                let profile = match target {
-                    CardId::Profile(id) => self.profiles.iter().find(|p| p.id == *id),
-                    CardId::Group(_) => None,
-                };
-                let key = shortcut
-                    .as_ref()
-                    .map(|v| v.2.as_str())
-                    .unwrap_or_else(|| profile.map_or("", |p| p.shortcut.as_str()));
-                let failed = shortcut.is_none() && profile.is_some_and(|p| p.failed);
-                let key_label = if self.recording {
-                    self.l("Press a shortcut…", "단축키를 누르세요…")
-                } else if key.is_empty() {
-                    self.l("Click to set a shortcut", "클릭하여 단축키 지정")
-                } else {
-                    key
                 };
                 let current = self
                     .groups
@@ -773,56 +757,13 @@ impl Editor {
                         )
                         .when(!group, |x| {
                             x.child(
-                                row()
-                                    .gap_2()
-                                    .child(label(self.l("Shortcut", "단축키"), c.ink).w(px(72.)))
-                                    .child(
-                                        button("record", c)
-                                            .track_focus(&self.recorder)
-                                            .min_w_0()
-                                            .flex_1()
-                                            .bg(c.bg)
-                                            .border_1()
-                                            .border_color(if self.recording {
-                                                c.accent
-                                            } else {
-                                                c.border
-                                            })
-                                            .text_color(if self.recording {
-                                                c.accent
-                                            } else if failed {
-                                                c.danger
-                                            } else {
-                                                c.ink
-                                            })
-                                            .child(div().truncate().child(key_label.to_owned()))
-                                            .on_click(cx.listener(|s, _, w, cx| {
-                                                s.recording = !s.recording;
-                                                if s.recording {
-                                                    w.focus(&s.recorder);
-                                                } else {
-                                                    w.focus(&s.root);
-                                                }
-                                                s.record_state(w);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .when(!key.is_empty(), |x| {
-                                        x.child(small("clear-key", "\u{e711}", c).on_click(
-                                            cx.listener(|s, _, w, cx| {
-                                                s.set_shortcut(0, 0, "", w, cx)
-                                            }),
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .child(label(self.l("Group", "그룹"), c.ink).w(px(72.)))
+                                col()
+                                    .gap_1()
+                                    .child(label(self.l("Group", "그룹"), c.ink))
                                     .child(
                                         button("assign", c)
                                             .justify_start()
-                                            .flex_1()
+                                            .w_full()
                                             .min_w_0()
                                             .bg(c.bg)
                                             .border_1()
@@ -831,7 +772,6 @@ impl Editor {
                                             .child(flex().truncate().child(current.to_owned()))
                                             .child(icon("\u{e70d}").text_size(px(11.)))
                                             .on_click(cx.listener(|s, _, w, cx| {
-                                                s.stop_recording(w, cx);
                                                 if let Some(Popup::Metadata { choices, .. }) =
                                                     &mut s.popup
                                                 {
