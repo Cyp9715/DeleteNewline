@@ -10,7 +10,7 @@ use gpui_component::{
     Root, Theme, ThemeMode,
     input::{InputEvent, InputState},
 };
-use model::{Selection, matches_name};
+use model::Selection;
 use protocol::{Group, Profile, Response, Rule, Sender, Settings};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -36,16 +36,8 @@ enum Page {
     Settings,
 }
 
-#[derive(Clone, PartialEq, Default)]
-enum Filter {
-    #[default]
-    All,
-    Unassigned,
-    Named(String),
-}
-
 enum Popup {
-    Group { id: Option<String>, name: Field },
+    Group { id: String, name: Field },
     Move,
     Context(Point<Pixels>),
 }
@@ -58,12 +50,10 @@ struct Editor {
     selection: Selection,
     page: Page,
     groups: Vec<Group>,
-    filter: Filter,
+    current_group: Option<String>,
     popup: Option<Popup>,
     expanded: bool,
     grid_scroll: ScrollHandle,
-    show_search: bool,
-    search: Field,
     port: Field,
     recording: bool,
     root: FocusHandle,
@@ -72,7 +62,6 @@ struct Editor {
     seq: u64,
     saving: Option<(u64, u64)>,
     after_save: Option<Page>,
-    search_after_save: bool,
     dirty: bool,
     closing: bool,
     debounce: Option<Task<()>>,
@@ -128,20 +117,7 @@ impl Editor {
         let root = cx.focus_handle();
         window.focus(&root);
         let recorder = cx.focus_handle();
-        let search = field("", "", false, window, cx);
         let port = field("", "39333", false, window, cx);
-        cx.subscribe_in(&search, window, |s, state, e, _, cx| {
-            if matches!(e, InputEvent::Blur) && state.read(cx).value().is_empty() {
-                s.show_search = false;
-            }
-            if matches!(e, InputEvent::Change) {
-                s.selection = Selection::default();
-            }
-            if matches!(e, InputEvent::Change | InputEvent::Blur) {
-                cx.notify();
-            }
-        })
-        .detach();
         cx.subscribe_in(&port, window, |s, _, e, w, cx| {
             if matches!(e, InputEvent::Blur) {
                 s.commit_port(cx);
@@ -184,13 +160,11 @@ impl Editor {
             form: None,
             selection: Selection::default(),
             page: Page::Grid,
-            show_search: false,
             groups: Vec::new(),
-            filter: Filter::All,
+            current_group: None,
             popup: None,
             expanded: false,
             grid_scroll: ScrollHandle::new(),
-            search,
             port,
             recording: false,
             root,
@@ -205,7 +179,6 @@ impl Editor {
             seq: 0,
             saving: None,
             after_save: None,
-            search_after_save: false,
             dirty: false,
             closing: false,
             debounce: None,
@@ -262,18 +235,8 @@ impl Editor {
                 let first = self.settings.port == 0;
                 let port_changed = first
                     || settings.port != self.settings.port
-                    || settings.mcp != self.settings.mcp
-                    || settings.explicit_port != self.settings.explicit_port;
+                    || settings.mcp != self.settings.mcp;
                 let theme_changed = first || settings.theme != self.settings.theme;
-                if first || settings.ko != self.settings.ko {
-                    let label = if settings.ko {
-                        "프로필 이름 검색"
-                    } else {
-                        "Search profile names"
-                    };
-                    self.search
-                        .update(cx, |s, cx| s.set_placeholder(label, w, cx));
-                }
                 let old_index = self
                     .form
                     .as_ref()
@@ -281,9 +244,14 @@ impl Editor {
                     .unwrap_or(0);
                 self.settings = settings;
                 self.groups = groups;
-                if matches!(&self.filter,Filter::Named(id) if !self.groups.iter().any(|g| g.id == *id))
+                if self
+                    .current_group
+                    .as_ref()
+                    .is_some_and(|id| !self.groups.iter().any(|g| g.id == *id))
                 {
-                    self.filter = Filter::All;
+                    self.current_group = None;
+                    self.selection = Selection::default();
+                    self.grid_scroll.set_offset(point(px(0.), px(0.)));
                 }
                 if theme_changed {
                     self.apply_theme(w, cx);
@@ -294,13 +262,14 @@ impl Editor {
                 }
                 let current = self.form.as_ref().map(|f| f.id);
                 self.profiles = profiles;
-                self.selection
-                    .ids
-                    .retain(|id| self.profiles.iter().any(|p| p.id == *id));
+                self.selection.ids.retain(|id| {
+                    self.profiles
+                        .iter()
+                        .any(|p| p.id == *id && p.group == self.current_group)
+                });
                 if let Some(id) = focus {
                     self.page = Page::Grid;
                     self.selection.single(id);
-                    self.show_search = false;
                     self.grid_scroll.scroll_to_bottom();
                 } else if self.page == Page::Detail
                     && !self.profiles.iter().any(|p| Some(p.id) == current)
@@ -327,11 +296,7 @@ impl Editor {
                     } else if self.closing {
                         self.send(json!({"op":"close"}));
                     } else if let Some(page) = self.after_save.take() {
-                        let search = std::mem::take(&mut self.search_after_save);
                         self.navigate(page, w, cx);
-                        if search {
-                            self.toggle_search(w, cx);
-                        }
                     }
                 }
             }
@@ -360,7 +325,6 @@ impl Editor {
                     self.dirty = true;
                     self.closing = false;
                     self.after_save = None;
-                    self.search_after_save = false;
                 }
                 self.message(message, true, cx);
             }
@@ -403,20 +367,19 @@ impl Editor {
         cx.notify();
     }
 
-    fn visible(&self, cx: &App) -> Vec<u64> {
-        let query = self.search.read(cx).value();
+    fn visible(&self) -> Vec<u64> {
         self.profiles
             .iter()
-            .filter(|p| {
-                let in_group = match &self.filter {
-                    Filter::All => true,
-                    Filter::Unassigned => p.group.is_none(),
-                    Filter::Named(id) => p.group.as_ref() == Some(id),
-                };
-                in_group && (!self.show_search || matches_name(&p.name, &query))
-            })
+            .filter(|p| p.group == self.current_group)
             .map(|p| p.id)
             .collect()
+    }
+
+    fn enter_group(&mut self, group: Option<String>, w: &mut Window, cx: &mut Cx) {
+        self.current_group = group;
+        self.selection = Selection::default();
+        self.grid_scroll.set_offset(point(px(0.), px(0.)));
+        self.navigate(Page::Grid, w, cx);
     }
 
     fn choose(&mut self, id: u64, m: Modifiers, w: &mut Window, cx: &mut Cx) {
@@ -425,7 +388,7 @@ impl Editor {
         self.stop_recording(w, cx);
         w.focus(&self.root);
         self.selection
-            .select(&self.visible(cx), id, m.control, m.shift);
+            .select(&self.visible(), id, m.control, m.shift);
         cx.notify();
     }
 
@@ -436,7 +399,6 @@ impl Editor {
         self.popup = None;
         if self.page == Page::Detail && page != Page::Detail && self.saving.is_some() {
             self.after_save = Some(page);
-            self.search_after_save = false;
             return;
         }
         self.page = page;
@@ -505,24 +467,6 @@ impl Editor {
         }
     }
 
-    fn toggle_search(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.page != Page::Grid {
-            self.navigate(Page::Grid, w, cx);
-            if self.after_save.is_some() {
-                self.search_after_save = true;
-                return;
-            }
-        }
-        self.show_search = !self.show_search;
-        self.selection = Selection::default();
-        if self.show_search {
-            self.search.update(cx, |s, cx| s.focus(w, cx));
-        } else {
-            w.focus(&self.root);
-        }
-        cx.notify();
-    }
-
     fn record_state(&self, window: &Window) {
         self.send(
             json!({"op":"record","active":window.is_window_active(),"recording":self.recording}),
@@ -581,11 +525,13 @@ impl Editor {
                     );
                 }
             }
-        } else if key == "f" && m.control && !m.shift && !m.alt {
-            self.toggle_search(w, cx);
         } else if key == "escape" {
             if self.page == Page::Grid {
-                self.selection.ids.clear();
+                if self.selection.ids.is_empty() && self.current_group.is_some() {
+                    self.enter_group(None, w, cx);
+                } else {
+                    self.selection = Selection::default();
+                }
             } else {
                 self.navigate(Page::Grid, w, cx);
             }
@@ -643,12 +589,9 @@ impl Editor {
             return;
         }
         let text = self.port.read(cx).value();
-        if text.trim().is_empty() && !self.settings.explicit_port {
-            return;
-        }
         match text.trim().parse::<u16>() {
             Ok(port) if port != 0 => {
-                if port != self.settings.port || !self.settings.explicit_port {
+                if port != self.settings.port {
                     self.setting("McpPort", json!(port));
                 }
             }
@@ -664,11 +607,7 @@ impl Editor {
     }
 
     fn reset_port(&self, w: &mut Window, cx: &mut Cx) {
-        let text = if self.settings.explicit_port || self.settings.mcp {
-            self.settings.port.to_string()
-        } else {
-            String::new()
-        };
+        let text = self.settings.port.to_string();
         self.port.update(cx, |s, cx| s.set_value(text, w, cx));
     }
 
@@ -693,7 +632,7 @@ impl Editor {
                         this.update(app, |s, cx| {
                             w.prompt(
                                 PromptLevel::Warning,
-                                s.l("Import settings?", "설정을 가져올까요?"),
+                                s.l("Import?", "가져올까요?"),
                                 Some(s.l(
                                     "This can replace profiles and enable the local MCP server.",
                                     "프로필이 교체되거나 로컬 MCP 서버가 켜질 수 있습니다.",

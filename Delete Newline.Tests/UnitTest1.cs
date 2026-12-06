@@ -447,33 +447,10 @@ public sealed class DeleteNewlineMcpToolServiceTests
     }
 
     [Fact]
-    public void McpPortPolicy_DefaultsMcpServerOffAndUsesBlankPortDisplayUntilExplicitlyConfigured()
+    public void McpPortPolicy_DefaultsToEnabledOnTheLocalEndpoint()
     {
-        Assert.False(McpPortPolicy.DefaultEnabled);
-        Assert.True(double.IsNaN(McpPortPolicy.ToDisplayPortValue(McpPortPolicy.DefaultPort, isMcpEnabled: false, hasExplicitPort: false)));
-        Assert.Equal(McpPortPolicy.DefaultPort, McpPortPolicy.ToDisplayPortValue(McpPortPolicy.DefaultPort, isMcpEnabled: true, hasExplicitPort: false));
-        Assert.Equal(McpPortPolicy.DefaultPort, McpPortPolicy.ToDisplayPortValue(McpPortPolicy.DefaultPort, isMcpEnabled: false, hasExplicitPort: true));
-    }
-
-    [Fact]
-    public void RegexProfileFilter_FiltersByHotkeyNameCaseInsensitivelyAndRestoresAllForEmptySearch()
-    {
-        RegexPageStructure[] profiles =
-        [
-            new() { HotkeyName = "Markdown Cleanup" },
-            new() { HotkeyName = "URL Cleaner" },
-            new() { HotkeyName = "URL Normalize" }
-        ];
-
-        string[] matchedNames = RegexProfileFilter.FilterByName(profiles, "mark")
-            .Select(profile => profile.HotkeyName)
-            .ToArray();
-        string[] allNames = RegexProfileFilter.FilterByName(profiles, string.Empty)
-            .Select(profile => profile.HotkeyName)
-            .ToArray();
-
-        Assert.Equal(["Markdown Cleanup"], matchedNames);
-        Assert.Equal(["Markdown Cleanup", "URL Cleaner", "URL Normalize"], allNames);
+        Assert.True(McpPortPolicy.DefaultEnabled);
+        Assert.Equal(39333, McpPortPolicy.DefaultPort);
     }
 
     [Fact]

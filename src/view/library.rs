@@ -1,22 +1,16 @@
 use super::*;
-
-#[derive(Clone)]
-struct ProfileDrag(u64);
+use crate::model::{self, ProfileDrag, Tile};
 
 impl Editor {
-    pub(super) fn group_editor(&mut self, group: Option<Group>, w: &mut Window, cx: &mut Cx) {
-        let name = field(
-            group.as_ref().map(|g| g.name.as_str()).unwrap_or(""),
-            self.l("Group name", "그룹 이름"),
-            false,
-            w,
-            cx,
-        );
+    pub(super) fn active_group(&self) -> Option<&Group> {
+        let id = self.current_group.as_ref()?;
+        self.groups.iter().find(|g| g.id == *id)
+    }
+
+    pub(super) fn group_editor(&mut self, group: Group, w: &mut Window, cx: &mut Cx) {
+        let name = field(&group.name, self.l("Group name", "그룹 이름"), false, w, cx);
         name.update(cx, |s, cx| s.focus(w, cx));
-        self.popup = Some(Popup::Group {
-            id: group.map(|g| g.id),
-            name,
-        });
+        self.popup = Some(Popup::Group { id: group.id, name });
         cx.notify();
     }
 
@@ -32,17 +26,17 @@ impl Editor {
         }
     }
 
-    fn remove_group(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn remove_group(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
         let id = id.to_owned();
         let answer = w.prompt(
             PromptLevel::Warning,
-            self.l("Delete this group?", "이 그룹을 삭제할까요?"),
+            self.l("Ungroup profiles?", "그룹을 해제할까요?"),
             Some(self.l(
-                "Its profiles keep their shortcuts and move to Ungrouped.",
-                "프로필과 단축키는 유지되고 미분류로 이동합니다.",
+                "Keep all profiles, rules and shortcuts.",
+                "프로필과 규칙, 단축키는 그대로 유지됩니다.",
             )),
             &[
-                PromptButton::ok(self.l("Delete group", "그룹 삭제")),
+                PromptButton::ok(self.l("Ungroup", "그룹 해제")),
                 PromptButton::cancel(self.l("Cancel", "취소")),
             ],
             cx,
@@ -61,74 +55,274 @@ impl Editor {
         self.navigate(Page::Grid, w, cx);
     }
 
-    fn filter_row(&self, c: Palette, cx: &mut Cx) -> Div {
-        let mut tabs = row()
-            .id("tabs")
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll()
+    fn drop_into(&mut self, drag: &ProfileDrag, group: Option<&str>, cx: &mut Cx) {
+        if self.current_group.as_deref() == group {
+            return;
+        }
+        self.send(json!({"op":"assign","ids":drag.ids(),"group":group}));
+        self.selection = Selection::default();
+        cx.notify();
+    }
+
+    pub(super) fn group_back_button(&self, c: Palette, cx: &mut Cx) -> Stateful<Div> {
+        button("group-back", c)
             .gap(px(6.))
-            .pb(px(3.));
-        let choices = std::iter::once((Filter::All, self.l("All", "전체").to_owned()))
-            .chain(std::iter::once((
-                Filter::Unassigned,
-                self.l("Ungrouped", "미분류").to_owned(),
-            )))
-            .chain(
-                self.groups
-                    .iter()
-                    .map(|g| (Filter::Named(g.id.clone()), g.name.clone())),
-            );
-        for (i, (filter, name)) in choices.enumerate() {
-            tabs = tabs.child(
-                button(("group-filter", i), c)
-                    .h(px(31.))
-                    .max_w(px(220.))
-                    .when(self.filter == filter, |x| {
-                        x.bg(c.tint)
-                            .text_color(c.accent)
+            .child(icon("\u{e72b}"))
+            .child(self.l("All", "전체"))
+            .on_click(cx.listener(|s, _, w, cx| s.enter_group(None, w, cx)))
+            .drag_over::<ProfileDrag>(move |x, _, _, _| x.bg(c.tint).text_color(c.accent))
+            .on_drop(cx.listener(|s, drag: &ProfileDrag, w, cx| {
+                s.drop_into(drag, None, cx);
+                s.enter_group(None, w, cx);
+            }))
+    }
+
+    fn reorder_drop(&self, drag: &ProfileDrag, target: u64, after: bool) {
+        if let Some(ids) = model::reorder(
+            &self.profiles,
+            self.current_group.as_deref(),
+            drag.ids(),
+            target,
+            after,
+        ) {
+            self.send(json!({"op":"reorder","ids":ids}));
+        }
+    }
+
+    fn order_edge(&self, id: u64, after: bool, c: Palette, cx: &mut Cx) -> Stateful<Div> {
+        // Child drop targets receive the mouse-up before the card's center.
+        div()
+            .id((if after { "after" } else { "before" }, id))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(21.))
+            .when(after, |x| x.right_0())
+            .when(!after, |x| x.left_0())
+            .drag_over::<ProfileDrag>(move |x, _, _, _| {
+                let x = x.bg(c.accent.opacity(0.15)).border_color(c.accent);
+                if after {
+                    x.border_r_4()
+                } else {
+                    x.border_l_4()
+                }
+            })
+            .on_drop(
+                cx.listener(move |s, drag: &ProfileDrag, _, _| s.reorder_drop(drag, id, after)),
+            )
+    }
+
+    fn single_tile(
+        &self,
+        p: &Profile,
+        selection: &Option<Arc<[u64]>>,
+        width: f32,
+        c: Palette,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let id = p.id;
+        let selected = self.selection.ids.contains(&id);
+        let name = if p.name.is_empty() {
+            self.l("Untitled", "이름 없음").to_owned()
+        } else {
+            p.name.clone()
+        };
+        let drag = ProfileDrag::new(id, selection);
+        let ids = drag.ids();
+        let drag_name = if ids.len() == 1 {
+            name.clone()
+        } else if self.settings.ko {
+            format!("프로필 {}개", ids.len())
+        } else {
+            format!("{} profiles", ids.len())
+        };
+        col()
+            .id(("profile", id))
+            .relative()
+            .gap(px(7.))
+            .w(px(width))
+            .h(px(96.))
+            .flex_shrink_0()
+            .p(px(13.))
+            .bg(c.panel)
+            .rounded(px(6.))
+            .border_color(if selected { c.accent } else { c.border })
+            .border(px(if selected { 2. } else { 1. }))
+            .cursor_pointer()
+            .hover(move |s| s.bg(c.hover))
+            .child(
+                row()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        flex()
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(matches!(filter, Filter::Named(_)), |x| {
-                        x.child(icon("\u{e8b7}").text_size(px(13.)))
-                    })
-                    .child(div().truncate().child(name))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.filter = filter.clone();
-                        s.selection = Selection::default();
-                        s.grid_scroll.set_offset(point(px(0.), px(0.)));
-                        w.focus(&s.root);
-                        cx.notify();
-                    })),
+                            .text_size(px(16.))
+                            .child(name),
+                    )
+                    .child(
+                        label(p.shortcut.clone(), if p.failed { c.danger } else { c.ink })
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(label(p.note.clone(), c.muted).text_size(px(12.)).truncate())
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                let m = e.modifiers();
+                if e.click_count() >= 2 && !m.control && !m.shift {
+                    s.open(id, w, cx);
+                } else {
+                    s.choose(id, m, w, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if !s.selection.ids.contains(&id) {
+                        s.choose(id, Modifiers::default(), w, cx);
+                    }
+                    s.popup = Some(Popup::Context(e.position));
+                    cx.notify();
+                }),
+            )
+            .on_drag(drag, move |_, _, _, cx| {
+                cx.new(|_| DragLabel(drag_name.clone()))
+            })
+            .drag_over::<ProfileDrag>(move |x, drag, _, _| {
+                if drag.ids().binary_search(&id).is_ok() {
+                    x
+                } else {
+                    x.bg(c.tint).border_color(c.accent)
+                }
+            })
+            .on_drop(cx.listener(move |s, drag: &ProfileDrag, _, cx| {
+                if drag.ids().binary_search(&id).is_ok() {
+                    return;
+                }
+                if s.current_group.is_some() {
+                    let position = |i| s.profiles.iter().position(|p| p.id == i);
+                    s.reorder_drop(drag, id, position(drag.source) < position(id));
+                } else {
+                    let mut ids = drag.ids().to_vec();
+                    ids.push(id);
+                    s.send(json!({"op":"combine","ids":ids}));
+                    s.selection = Selection::default();
+                    cx.notify();
+                }
+            }))
+            .child(self.order_edge(id, false, c, cx))
+            .child(self.order_edge(id, true, c, cx))
+    }
+
+    fn folder_tile(
+        &self,
+        g: &Group,
+        members: &[&Profile],
+        width: f32,
+        c: Palette,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let open_id = g.id.clone();
+        let group = g.id.clone();
+        let count = members.len();
+        let caption = if count == 0 {
+            self.l("Drop profiles here", "여기에 프로필을 놓으세요")
+                .to_owned()
+        } else {
+            members
+                .iter()
+                .take(3)
+                .map(|p| {
+                    if p.name.is_empty() {
+                        self.l("Untitled", "이름 없음")
+                    } else {
+                        p.name.as_str()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        };
+        let mut preview = div()
+            .flex()
+            .flex_wrap()
+            .size(px(50.))
+            .gap(px(4.))
+            .flex_shrink_0();
+        for i in 0..4 {
+            let occupied = i < count;
+            let glyph = if i == 3 && count > 4 {
+                format!("+{}", count - 3)
+            } else {
+                members
+                    .get(i)
+                    .and_then(|p| p.name.chars().next())
+                    .unwrap_or(' ')
+                    .to_string()
+            };
+            preview = preview.child(
+                row()
+                    .justify_center()
+                    .size(px(23.))
+                    .rounded(px(4.))
+                    .bg(if occupied { c.tint } else { c.bg })
+                    .text_color(c.accent)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .overflow_hidden()
+                    .child(glyph),
             );
         }
-        let active = self
-            .groups
-            .iter()
-            .find(|g| self.filter == Filter::Named(g.id.clone()))
-            .cloned();
         row()
-            .px(px(18.))
-            .pb(px(6.))
-            .gap_1()
+            .id(SharedString::from(format!("folder-{group}")))
+            .w(px(width))
+            .h(px(96.))
             .flex_shrink_0()
-            .child(tabs)
-            .when_some(active, |x, g| {
-                let id = g.id.clone();
-                x.child(small("rename-group", "\u{e70f}", c).on_click(
-                    cx.listener(move |s, _, w, cx| s.group_editor(Some(g.clone()), w, cx)),
-                ))
-                .child(
-                    small("delete-group", "\u{e74d}", c)
-                        .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
-                )
-            })
+            .p(px(13.))
+            .gap(px(13.))
+            .rounded(px(6.))
+            .bg(c.panel)
+            .border_1()
+            .border_color(c.border)
+            .cursor_pointer()
+            .hover(move |x| x.bg(c.hover))
+            .child(preview)
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(6.))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                flex()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(16.))
+                                    .child(g.name.clone()),
+                            )
+                            .child(
+                                label(count.to_string(), c.accent)
+                                    .px_2()
+                                    .rounded_full()
+                                    .bg(c.tint),
+                            ),
+                    )
+                    .child(label(caption, c.muted).text_size(px(12.)).truncate()),
+            )
+            .on_click(cx.listener(move |s, _, w, cx| s.enter_group(Some(open_id.clone()), w, cx)))
+            .drag_over::<ProfileDrag>(move |style, _, _, _| style.bg(c.tint).border_color(c.accent))
+            .on_drop(
+                cx.listener(move |s, drag: &ProfileDrag, _, cx| {
+                    s.drop_into(drag, Some(&group), cx)
+                }),
+            )
     }
 
     pub(super) fn grid(&self, w: &Window, c: Palette, cx: &mut Cx) -> Div {
-        let visible = self.visible(cx);
-        let allow_drag = self.filter == Filter::All
-            && (!self.show_search || self.search.read(cx).value().trim().is_empty());
+        let items = model::tiles(&self.profiles, &self.groups, self.current_group.as_deref());
+        let selection = self.selection.drag_selection();
         let available = f32::from(w.viewport_size().width) - if self.expanded { 240. } else { 94. };
         let columns = (available / 304.).floor().max(1.);
         let width = (available / columns - 9.).clamp(235., 410.);
@@ -140,112 +334,18 @@ impl Editor {
             .gap(px(8.))
             .w_full()
             .flex_shrink_0();
-        let visible_set: std::collections::HashSet<_> = visible.iter().copied().collect();
-        for p in self.profiles.iter().filter(|p| visible_set.contains(&p.id)) {
-            let id = p.id;
-            let selected = self.selection.ids.contains(&id);
-            let name = if p.name.is_empty() {
-                self.l("Untitled", "이름 없음").to_string()
-            } else {
-                p.name.clone()
-            };
-            let group = self
-                .groups
-                .iter()
-                .find(|g| Some(&g.id) == p.group.as_ref())
-                .map(|g| g.name.clone());
-            let drag_name = name.clone();
-            cards = cards.child(
-                col()
-                    .id(("profile", id))
-                    .gap(px(5.))
-                    .w(px(width))
-                    .h(px(96.))
-                    .flex_shrink_0()
-                    .p(px(12.))
-                    .bg(c.panel)
-                    .rounded(px(5.))
-                    .border_color(if selected { c.accent } else { c.border })
-                    .border(px(if selected { 2. } else { 1. }))
-                    .cursor_pointer()
-                    .hover(move |x| x.bg(c.hover))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(
-                                flex()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(16.))
-                                    .child(name),
-                            )
-                            .child(
-                                label(p.shortcut.clone(), if p.failed { c.danger } else { c.ink })
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(label(p.note.clone(), c.muted).text_size(px(12.)).truncate())
-                    .when_some(group, |x, name| {
-                        x.child(
-                            row()
-                                .gap(px(5.))
-                                .text_color(c.accent)
-                                .text_size(px(11.))
-                                .child(icon("\u{e8b7}").text_size(px(11.)))
-                                .child(div().truncate().child(name)),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            if e.click_count >= 2 && !e.modifiers.control && !e.modifiers.shift {
-                                s.open(id, w, cx);
-                            } else {
-                                s.choose(id, e.modifiers, w, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            if !s.selection.ids.contains(&id) {
-                                s.choose(id, Modifiers::default(), w, cx);
-                            }
-                            s.popup = Some(Popup::Context(e.position));
-                            cx.notify();
-                        }),
-                    )
-                    .when(allow_drag, |x| {
-                        x.on_drag(ProfileDrag(id), move |_, _, _, cx| {
-                            cx.new(|_| DragLabel(drag_name.clone()))
-                        })
-                        .drag_over::<ProfileDrag>(move |style, _, _, _| {
-                            style.bg(c.tint).border_color(c.accent)
-                        })
-                        .on_drop(cx.listener(
-                            move |s, drag: &ProfileDrag, _, _| {
-                                let mut ids: Vec<_> = s.profiles.iter().map(|p| p.id).collect();
-                                if let (Some(a), Some(b)) = (
-                                    ids.iter().position(|i| *i == drag.0),
-                                    ids.iter().position(|i| *i == id),
-                                ) && a != b
-                                {
-                                    ids.remove(a);
-                                    ids.insert(b, drag.0);
-                                    s.send(json!({"op":"reorder","ids":ids}));
-                                }
-                            },
-                        ))
-                    }),
-            );
+        let empty = items.is_empty();
+        for item in items {
+            cards = cards.child(match item {
+                Tile::Single(p) => self.single_tile(p, &selection, width, c, cx),
+                Tile::Folder(g, items) => self.folder_tile(g, &items, width, c, cx),
+            });
         }
-        let no_results = visible.is_empty();
-        let mut grid = col()
+        let grouped = self.current_group.is_some();
+        col()
             .relative()
             .min_h_0()
             .flex_1()
-            .when(!self.groups.is_empty(), |x| x.child(self.filter_row(c, cx)))
             .child(
                 col()
                     .id("grid")
@@ -256,7 +356,7 @@ impl Editor {
                     .px(px(18.))
                     .pt(px(4.))
                     .pb(px(98.))
-                    .when(no_results, |x| {
+                    .when(empty, |x| {
                         x.child(
                             col()
                                 .items_center()
@@ -270,11 +370,7 @@ impl Editor {
                                         .justify_center()
                                         .child(img(self.logo.clone()).size(px(42.))),
                                 )
-                                .child(title(if self.show_search {
-                                    self.l("No matching profiles", "검색 결과가 없습니다")
-                                } else {
-                                    self.l("No profiles yet", "프로필이 없습니다")
-                                }))
+                                .child(title(self.l("No profiles yet", "프로필이 없습니다")))
                                 .child(label(
                                     self.l(
                                         "Use + to add a shortcut profile.",
@@ -286,6 +382,32 @@ impl Editor {
                     })
                     .child(cards),
             )
+            .when(!empty && grouped, |x| {
+                x.child(
+                    row()
+                        .id("move-out")
+                        .absolute()
+                        .bottom(px(26.))
+                        .left(px(18.))
+                        .h(px(44.))
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .rounded(px(6.))
+                        .text_color(c.muted)
+                        .bg(c.panel)
+                        .border_1()
+                        .border_color(c.border)
+                        .text_size(px(13.))
+                        .child(icon("\u{e8a7}"))
+                        .child(self.l("Drop here to move out", "여기에 놓아 그룹에서 꺼내기"))
+                        .drag_over::<ProfileDrag>(move |x, _, _, _| {
+                            x.bg(c.tint).text_color(c.accent).border_color(c.accent)
+                        })
+                        .on_drop(
+                            cx.listener(|s, drag: &ProfileDrag, _, cx| s.drop_into(drag, None, cx)),
+                        ),
+                )
+            })
             .child(
                 div().absolute().bottom(px(24.)).right(px(24.)).child(
                     action("add", c)
@@ -294,44 +416,10 @@ impl Editor {
                         .shadow_md()
                         .child(icon("\u{e710}").text_size(px(20.)))
                         .on_click(cx.listener(|s, _, _, _| {
-                            let group = if let Filter::Named(id) = &s.filter {
-                                Some(id)
-                            } else {
-                                None
-                            };
-                            s.send(json!({"op":"new","group":group}));
+                            s.send(json!({"op":"new","group":s.current_group}))
                         })),
                 ),
-            );
-        if self.show_search {
-            grid = grid.child(
-                row()
-                    .absolute()
-                    .bottom(px(24.))
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(
-                        row()
-                            .w(px(283.))
-                            .px(px(5.))
-                            .py(px(4.))
-                            .gap_1()
-                            .rounded(px(7.))
-                            .bg(c.panel)
-                            .shadow_lg()
-                            .child(flex().child(Input::new(&self.search).prefix(icon("\u{e721}"))))
-                            .child(small("close-search", "\u{e711}", c).on_click(cx.listener(
-                                |s, _, w, cx| {
-                                    s.show_search = false;
-                                    w.focus(&s.root);
-                                    cx.notify();
-                                },
-                            ))),
-                    ),
-            );
-        }
-        grid
+            )
     }
 
     pub(super) fn popup_view(
@@ -365,13 +453,9 @@ impl Editor {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match popup {
-            Popup::Group { id, name } => overlay.child(
+            Popup::Group { name, .. } => overlay.child(
                 surface
-                    .child(title(if id.is_some() {
-                        self.l("Rename group", "그룹 이름 변경")
-                    } else {
-                        self.l("New group", "그룹 추가")
-                    }))
+                    .child(title(self.l("Rename group", "그룹 이름 변경")))
                     .child(Input::new(name))
                     .child(
                         row()

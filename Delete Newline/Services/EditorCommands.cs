@@ -35,7 +35,11 @@ internal sealed partial class DesktopHost
                 _skill = File.Exists(Path.Combine(SkillInstaller.Folder, "SKILL.md")) ? "installed" : "unavailable";
                 break;
             case "group":
-                await RegexGroups.UpsertAsync(_profiles, request["group"]?.ToObject<Guid?>(), (string?)request["name"] ?? "", default);
+                await RegexGroups.UpsertAsync(_profiles, request["group"]!.ToObject<Guid>(), (string?)request["name"] ?? "", default);
+                break;
+            case "combine":
+                var members = request["ids"]!.ToObject<long[]>()!.Select(_profiles.Index).ToArray();
+                await RegexGroups.CombineAsync(_profiles, members, L("Group", "그룹"), default);
                 break;
             case "ungroup":
                 await RegexGroups.DeleteAsync(_profiles, request["group"]!.ToObject<Guid>(), default);

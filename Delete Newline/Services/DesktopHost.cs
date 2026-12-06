@@ -261,7 +261,7 @@ internal sealed partial class DesktopHost
             {
                 skill = _skill, ko = _settings.Korean, theme = _settings.Theme, top = _settings.TopMost, tray = _settings.OnTray,
                 startup = _settings.Startup, notify = _settings.Notify, mcp = _access.GetEnableMcp(),
-                port = _access.GetPort(), explicitPort = _file.ReadSetting<int?>("McpPort").HasValue
+                port = _access.GetPort()
             }
         });
     }

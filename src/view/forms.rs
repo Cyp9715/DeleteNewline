@@ -164,7 +164,7 @@ impl Editor {
             .on_click(cx.listener(move |s, _, w, cx| {
                 if key == "McpEnabled" && !on {
                     let text = s.port.read(cx).value();
-                    if !text.trim().is_empty() && text.trim().parse::<u16>().unwrap_or(0) == 0 {
+                    if text.trim().parse::<u16>().unwrap_or(0) == 0 {
                         s.commit_port(cx);
                         return;
                     }
@@ -185,7 +185,14 @@ impl Editor {
         card(c).child(
             row()
                 .gap(px(20.))
-                .child(col().flex_1().gap(px(3.)).child(name).child(hint(desc, c)))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(name)
+                        .child(hint(desc, c)),
+                )
                 .child(right),
         )
     }
@@ -212,39 +219,206 @@ impl Editor {
         group
     }
 
-    pub(super) fn preferences(&self, c: Palette, cx: &mut Cx) -> Div {
+    pub(super) fn preferences(&self, w: &Window, c: Palette, cx: &mut Cx) -> Div {
         let o = &self.settings;
         let url = format!("http://127.0.0.1:{}/mcp", o.port);
         let installed = o.skill == "installed";
-        col().w_full().max_w(px(800.)).flex_shrink_0().gap(px(5.))
-            .child(self.pref(self.l("Run at startup","Windows 시작 시 실행"),self.l("Start the application when you sign in to Windows.","Windows에 로그인할 때 자동으로 애플리케이션을 시작합니다."),self.switch("StartupTask",o.startup,c,cx),c))
-            .child(self.pref(self.l("Start in the tray","트레이에서 시작"),self.l("Start with the editor closed.","편집기를 열지 않고 시스템 트레이에서 시작합니다."),self.switch("StartOnTray",o.tray,c,cx),c))
-            .child(self.pref(self.l("Theme","테마"),self.l("Change the appearance of the application.","애플리케이션의 테마를 변경합니다."),
-                self.options("Theme",&[("Default",self.l("System","시스템")),("Light",self.l("Light","밝게")),("Dark",self.l("Dark","어둡게"))],&o.theme,c,cx),c))
-            .child(self.pref(self.l("Language","언어"),self.l("Change the display language.","애플리케이션 표시 언어를 변경합니다."),
-                self.options("Language",&[("ko-KR","한국어"),("en-US","English")],if o.ko{"ko-KR"}else{"en-US"},c,cx),c))
-            .child(self.pref(self.l("Notifications","알림"),self.l("Show a Windows notification after a shortcut runs.","단축키로 텍스트를 변환한 후 Windows 알림을 보냅니다."),self.switch("Notification",o.notify,c,cx),c))
-            .child(self.pref(self.l("Always on top","항상 위에"),self.l("Keep this window above other windows.","애플리케이션 창을 다른 창들 위에 유지합니다."),self.switch("TopMost",o.top,c,cx),c))
-            .child(card(c).gap(px(12.)).child(row().gap(px(12.))
-                .child(col().flex_1().gap(px(3.)).child(self.l("MCP server","MCP 서버"))
-                    .child(hint(self.l("Local clients can change profiles, groups and settings. Turn the server off to change its port.",
-                        "같은 PC의 에이전트가 프로필, 그룹과 설정을 관리할 수 있습니다. 포트를 변경하려면 서버를 끄세요."),c)))
-                .child(div().w(px(76.)).child(Input::new(&self.port).disabled(o.mcp)))
-                .child(self.switch("McpEnabled",o.mcp,c,cx)))
-                .child(row().gap(px(8.)).child(flex().bg(c.bg).px_3().py_2().rounded(px(4.)).font_family("Consolas").child(url.clone()))
-                    .child(action("url",c).w(px(32.)).px_0().child(icon("\u{e8c8}"))
-                        .when(!o.mcp,|x|x.opacity(0.4).cursor_default())
-                        .when(o.mcp,|x|x.on_click(cx.listener(move |s,_,_,cx|{
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            s.message(s.l("URL copied.","주소를 복사했습니다."),false,cx);
-                        }))))))
-            .child(self.pref(self.l("Codex skill","Codex 스킬"),r"%USERPROFILE%\.agents\skills\DeleteNewline",
-                button("install-skill",c).bg(c.bg)
-                    .when(installed,|x|x.cursor_default().text_color(c.good).child(icon("\u{e73e}")).child(self.l("Installed","설치됨")))
-                    .when(!installed,|x|x.child(self.l("Install","설치")).on_click(cx.listener(|s,_,_,_|s.send(json!({"op":"installSkill"}))))),c))
-            .child(row().mt(px(15.)).gap(px(10.))
-                .child(button("import",c).bg(c.panel).child(self.l("Import settings","설정 가져오기")).on_click(cx.listener(|s,_,w,cx|s.pick(true,w,cx))))
-                .child(button("export",c).bg(c.panel).child(self.l("Export settings","설정 내보내기")).on_click(cx.listener(|s,_,w,cx|s.pick(false,w,cx))))
-                .child(flex()).child(label("Delete Newline 4.0.0",c.muted)))
+        let narrow =
+            crate::model::stack_mcp_controls(f32::from(w.viewport_size().width), self.expanded);
+        let controls = row()
+            .flex_shrink_0()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(96.))
+                    .min_w(px(96.))
+                    .child(Input::new(&self.port).disabled(o.mcp)),
+            )
+            .child(self.switch("McpEnabled", o.mcp, c, cx));
+        let help = hint(self.l(
+            "Local agents can manage profiles and settings. Turn the server off to edit the port.",
+            "같은 PC의 에이전트가 프로필과 설정을 관리합니다. 포트를 바꾸려면 서버를 끄세요."), c)
+            .min_w_0().whitespace_normal();
+        let mcp_title = self.l("MCP server", "MCP 서버");
+        let heading = if narrow {
+            col()
+                .w_full()
+                .gap(px(7.))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(mcp_title)
+                        .child(controls),
+                )
+                .child(help)
+        } else {
+            row()
+                .w_full()
+                .gap(px(16.))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(mcp_title)
+                        .child(help),
+                )
+                .child(controls)
+        };
+        col()
+            .w_full()
+            .max_w(px(800.))
+            .flex_shrink_0()
+            .gap(px(5.))
+            .child(self.pref(
+                self.l("Run at startup", "Windows 시작 시 실행"),
+                self.l(
+                    "Start the application when you sign in to Windows.",
+                    "Windows에 로그인할 때 자동으로 애플리케이션을 시작합니다.",
+                ),
+                self.switch("StartupTask", o.startup, c, cx),
+                c,
+            ))
+            .child(self.pref(
+                self.l("Start in the tray", "트레이에서 시작"),
+                self.l(
+                    "Start with the editor closed.",
+                    "편집기를 열지 않고 시스템 트레이에서 시작합니다.",
+                ),
+                self.switch("StartOnTray", o.tray, c, cx),
+                c,
+            ))
+            .child(self.pref(
+                self.l("Theme", "테마"),
+                self.l(
+                    "Change the appearance of the application.",
+                    "애플리케이션의 테마를 변경합니다.",
+                ),
+                self.options(
+                    "Theme",
+                    &[
+                        ("Default", self.l("System", "시스템")),
+                        ("Light", self.l("Light", "밝게")),
+                        ("Dark", self.l("Dark", "어둡게")),
+                    ],
+                    &o.theme,
+                    c,
+                    cx,
+                ),
+                c,
+            ))
+            .child(self.pref(
+                self.l("Language", "언어"),
+                self.l(
+                    "Change the display language.",
+                    "애플리케이션 표시 언어를 변경합니다.",
+                ),
+                self.options(
+                    "Language",
+                    &[("ko-KR", "한국어"), ("en-US", "English")],
+                    if o.ko { "ko-KR" } else { "en-US" },
+                    c,
+                    cx,
+                ),
+                c,
+            ))
+            .child(self.pref(
+                self.l("Notifications", "알림"),
+                self.l(
+                    "Show a Windows notification after a shortcut runs.",
+                    "단축키로 텍스트를 변환한 후 Windows 알림을 보냅니다.",
+                ),
+                self.switch("Notification", o.notify, c, cx),
+                c,
+            ))
+            .child(self.pref(
+                self.l("Always on top", "항상 위에"),
+                self.l(
+                    "Keep this window above other windows.",
+                    "애플리케이션 창을 다른 창들 위에 유지합니다.",
+                ),
+                self.switch("TopMost", o.top, c, cx),
+                c,
+            ))
+            .child(
+                card(c).gap(px(12.)).child(heading).child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            flex()
+                                .bg(c.bg)
+                                .px_3()
+                                .py_2()
+                                .rounded(px(4.))
+                                .font_family("Consolas")
+                                .truncate()
+                                .child(url.clone()),
+                        )
+                        .child(
+                            action("url", c)
+                                .w(px(32.))
+                                .px_0()
+                                .child(icon("\u{e8c8}"))
+                                .when(!o.mcp, |x| x.opacity(0.4).cursor_default())
+                                .when(o.mcp, |x| {
+                                    x.on_click(cx.listener(move |s, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            url.clone(),
+                                        ));
+                                        s.message(
+                                            s.l("URL copied.", "주소를 복사했습니다."),
+                                            false,
+                                            cx,
+                                        );
+                                    }))
+                                }),
+                        ),
+                ),
+            )
+            .child(
+                self.pref(
+                    self.l("Codex skill", "Codex 스킬"),
+                    r"%USERPROFILE%\.agents\skills\DeleteNewline",
+                    button("install-skill", c)
+                        .bg(c.bg)
+                        .when(installed, |x| {
+                            x.cursor_default()
+                                .text_color(c.good)
+                                .child(icon("\u{e73e}"))
+                                .child(self.l("Installed", "설치됨"))
+                        })
+                        .when(!installed, |x| {
+                            x.child(self.l("Install", "설치")).on_click(
+                                cx.listener(|s, _, _, _| s.send(json!({"op":"installSkill"}))),
+                            )
+                        }),
+                    c,
+                ),
+            )
+            .child(
+                row()
+                    .mt(px(15.))
+                    .gap(px(10.))
+                    .child(
+                        button("import", c)
+                            .bg(c.panel)
+                            .child(self.l("Import", "가져오기"))
+                            .on_click(cx.listener(|s, _, w, cx| s.pick(true, w, cx))),
+                    )
+                    .child(
+                        button("export", c)
+                            .bg(c.panel)
+                            .child(self.l("Export", "내보내기"))
+                            .on_click(cx.listener(|s, _, w, cx| s.pick(false, w, cx))),
+                    )
+                    .child(flex())
+                    .child(label(
+                        concat!("Delete Newline ", env!("CARGO_PKG_VERSION")),
+                        c.muted,
+                    )),
+            )
     }
 }

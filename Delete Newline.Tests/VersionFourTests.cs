@@ -11,6 +11,50 @@ namespace Delete_Newline.Tests;
 public sealed class VersionFourTests
 {
     [Fact]
+    public async Task DragGroupsAllSelectedProfilesInOneWriteWithoutLosingData()
+    {
+        var data = new InMemoryRegexConfigurationRepository(Sample("First"), Sample("Second"), Sample("Third"), Sample("Last"));
+        await RegexGroups.UpsertAsync(data, null, "그룹 1", default);
+        int saves = data.SaveCount;
+        var created = await RegexGroups.CombineAsync(data, [2, 0, 3], "그룹", default);
+        Assert.Equal("그룹 2", created.Name);
+        Assert.Equal(saves + 1, data.SaveCount);
+        Assert.Equal(["First", "Second", "Third", "Last"], data.RegexConfigs.Select(p => p.HotkeyName));
+        Assert.Null(data.RegexConfigs[1].GroupId);
+        foreach (int i in new[] { 0, 2, 3 })
+        {
+            var p = data.RegexConfigs[i];
+            Assert.Equal(created.Id, p.GroupId);
+            Assert.Equal("Alt + F1", p.Hotkey.DisplayText);
+            Assert.Equal("하나 둘", RegexTextProcessor.Transform(p.InputText, p.RegexChain.ChainItems));
+        }
+        await RegexGroups.AssignAsync(data, created.Id, [1], default);
+        Assert.All(data.RegexConfigs, p => Assert.Equal(created.Id, p.GroupId));
+        await RegexGroups.AssignAsync(data, null, [0], default);
+        Assert.Null(data.RegexConfigs[0].GroupId);
+        Assert.Equal(3, data.RegexConfigs.Count(p => p.GroupId == created.Id));
+    }
+
+    [Fact]
+    public async Task InvalidOrStaleDragsCannotLeaveEmptyGroupsBehind()
+    {
+        var data = new InMemoryRegexConfigurationRepository(Sample("A"), Sample("B"), Sample("C"));
+        var original = await RegexGroups.CombineAsync(data, [0, 1], "Group", default);
+        foreach (int[] indices in new int[][] { [1, 2], [2], [2, 2], [2, 5], [-1, 2] })
+            await Assert.ThrowsAsync<ArgumentException>(() => RegexGroups.CombineAsync(data, indices, "Group", default));
+        Assert.Equal(original, Assert.Single(data.Groups));
+        Assert.Equal(1, data.SaveCount);
+        Assert.Null(data.RegexConfigs[2].GroupId);
+    }
+
+    [Fact]
+    public void SharedEnginePreservesLookbehindAndPatternBackreferences()
+    {
+        var chain = new ChainItem[] { new() { RegexExpression = @"(?<=ID: )(\w+)-\1\b", Replace = "$1" } };
+        Assert.Equal("ID: abc, xy-xy", RegexTextProcessor.Transform("ID: abc-abc, xy-xy", chain));
+    }
+
+    [Fact]
     public async Task InvalidGroupReferenceCannotStartMcpOrReplaceCurrentSettings()
     {
         var settings = new InMemoryMcpSettingsRepository();

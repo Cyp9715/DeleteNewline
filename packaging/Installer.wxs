@@ -2,7 +2,9 @@
   <Package Name="Delete Newline" Manufacturer="Cyp Soft" Version="$(var.Version)"
            Language="1033" Scope="perUser" UpgradeCode="7EBFB8D4-2E4B-4E83-83F7-1EF1B5AA8C49"
            InstallerVersion="500" Compressed="yes">
-    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer Delete Newline version is already installed." />
+    <!-- Local rebuilds before publication share the same product version. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer Delete Newline version is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="AppIcon" SourceFile="$(var.AppIcon)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />

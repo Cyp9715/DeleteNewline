@@ -193,7 +193,13 @@ impl Editor {
                             .child(icon(glyph).text_size(px(17.))),
                     )
                     .when(self.expanded, |x| x.child(caption))
-                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(page, w, cx))),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if page == Page::Grid {
+                            s.enter_group(None, w, cx);
+                        } else {
+                            s.navigate(page, w, cx);
+                        }
+                    })),
             );
         }
         nav
@@ -201,7 +207,10 @@ impl Editor {
 
     fn header(&self, c: Palette, cx: &mut Cx) -> Div {
         let heading: String = match self.page {
-            Page::Grid => self.l("Regular expressions", "정규표현식").into(),
+            Page::Grid => self
+                .active_group()
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| self.l("Regular expressions", "정규표현식").into()),
             Page::Detail => self
                 .form
                 .as_ref()
@@ -216,6 +225,10 @@ impl Editor {
             .gap(px(10.))
             .px(px(22.))
             .h(px(64.))
+            .when(
+                self.page == Page::Grid && self.current_group.is_some(),
+                |x| x.child(self.group_back_button(c, cx)),
+            )
             .when(self.page != Page::Grid, |x| {
                 x.child(
                     small("back", "\u{e72b}", c)
@@ -230,7 +243,20 @@ impl Editor {
                     .child(heading),
             )
             .when(self.page == Page::Grid, |x| {
-                x.when(!self.selection.ids.is_empty(), |x| {
+                x.when_some(self.active_group().cloned(), |x, g| {
+                    let id = g.id.clone();
+                    x.child(
+                        small("rename-group", "\u{e70f}", c).on_click(
+                            cx.listener(move |s, _, w, cx| s.group_editor(g.clone(), w, cx)),
+                        ),
+                    )
+                    .child(
+                        button("dissolve-group", c)
+                            .child(self.l("Ungroup", "그룹 해제"))
+                            .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
+                    )
+                })
+                .when(!self.selection.ids.is_empty(), |x| {
                     x.child(label(
                         if self.settings.ko {
                             format!("{}개 선택", self.selection.ids.len())
@@ -240,31 +266,10 @@ impl Editor {
                         c.muted,
                     ))
                     .child(
-                        button("move", c)
-                            .child(icon("\u{e8b7}"))
-                            .child(self.l("Move to group", "그룹 이동"))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.popup = Some(Popup::Move);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
                         small("remove-selected", "\u{e74d}", c)
                             .on_click(cx.listener(|s, _, w, cx| s.delete(w, cx))),
                     )
                 })
-                .child(
-                    button("group", c)
-                        .child(icon("\u{e8f4}"))
-                        .child(self.l("New group", "그룹 추가"))
-                        .on_click(cx.listener(|s, _, w, cx| s.group_editor(None, w, cx))),
-                )
-                .child(
-                    button("search", c)
-                        .child(icon("\u{e721}"))
-                        .child("Ctrl+F")
-                        .on_click(cx.listener(|s, _, w, cx| s.toggle_search(w, cx))),
-                )
             })
             .when(self.page == Page::Detail, |x| {
                 x.when(!saving, |x| x.child(icon("\u{e73e}").text_color(c.good)))
@@ -340,7 +345,7 @@ impl Render for Editor {
                 .px(px(20.))
                 .pb(px(28.));
             if self.page == Page::Settings {
-                content = content.child(self.preferences(c, cx));
+                content = content.child(self.preferences(w, c, cx));
             } else if let Some(f) = &self.form {
                 content = content.child(self.details(f, c, cx));
             }

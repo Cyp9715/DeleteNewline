@@ -22,6 +22,25 @@ public static class RegexGroups
     public static Guid Require(IMcpRegexConfigurationRepository repo, Guid id) =>
         repo.Groups.Any(g => g.Id == id) ? id : throw new ArgumentException($"Group '{id}' does not exist.");
 
+    // Create the group and change its members in a single catalog write. A
+    // stale drag must not detach a profile that another client already moved.
+    public static async Task<RegexGroup> CombineAsync(IMcpRegexConfigurationRepository repo, int[] indices,
+        string prefix, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (indices.Length < 2 || indices.Distinct().Count() != indices.Length ||
+            indices.Any(i => (uint)i >= repo.RegexConfigs.Count || repo.RegexConfigs[i].GroupId != null))
+            throw new ArgumentException("Group at least two different ungrouped profiles.");
+        var names = repo.Groups.Select(g => g.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int suffix = 1;
+        while (names.Contains($"{prefix} {suffix}")) suffix++;
+        var group = new RegexGroup(Guid.NewGuid(), $"{prefix} {suffix}");
+        var profiles = repo.RegexConfigs.ToArray();
+        foreach (int index in indices) profiles[index] = profiles[index].WithGroup(group.Id);
+        await repo.ReplaceCatalogAsync([.. repo.Groups, group], profiles, token);
+        return group;
+    }
+
     public static async Task<RegexGroup> UpsertAsync(IMcpRegexConfigurationRepository repo, Guid? id, string name, CancellationToken token)
     {
         var group = new RegexGroup(id.HasValue ? Require(repo, id.Value) : Guid.NewGuid(), name.Trim());

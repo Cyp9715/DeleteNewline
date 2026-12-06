@@ -39,7 +39,6 @@ pub struct Settings {
     pub notify: bool,
     pub mcp: bool,
     pub port: u16,
-    pub explicit_port: bool,
 }
 
 #[derive(Deserialize)]
@@ -111,7 +110,7 @@ mod tests {
     use super::*;
     #[test]
     fn state_preserves_literal_regex_and_unicode() {
-        let json = r#"{"kind":"state","settings":{"ko":true,"theme":"Dark","top":false,"tray":false,"startup":false,"notify":true,"mcp":false,"port":39333,"explicitPort":false},"profiles":[{"id":7,"name":"줄바꿈","note":"","input":"A\nB","shortcut":"Alt + F1","failed":false,"rules":[{"pattern":"[\\r\\n]+","replacement":" "}]}]}"#;
+        let json = r#"{"kind":"state","settings":{"ko":true,"theme":"Dark","top":false,"tray":false,"startup":false,"notify":true,"mcp":false,"port":39333},"profiles":[{"id":7,"name":"줄바꿈","note":"","input":"A\nB","shortcut":"Alt + F1","failed":false,"rules":[{"pattern":"[\\r\\n]+","replacement":" "}]}]}"#;
         let Response::State {
             profiles, settings, ..
         } = serde_json::from_str(json).unwrap()

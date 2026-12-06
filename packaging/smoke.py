@@ -69,7 +69,7 @@ def smoke(exe, folder):
     profiles = [{"HotkeyName": "정리", "Hotkey": {"Modifiers": 0, "Key": 0},
                  "RegexChain": {"ChainItems": [{"RegexExpression": r"[\r\n]+", "Replace": sep}]},
                  "InputText": "unchanged"} for sep in (" ", "|")]
-    settings.write_bytes(encoded({"StartOnTray": True, "McpEnabled": True, "McpPort": port,
+    settings.write_bytes(encoded({"StartOnTray": True, "McpPort": port,
                                   "Notification": False, "RegexCollection": profiles}))
 
     def tool(tool_name, fail=False, **args):
@@ -86,6 +86,7 @@ def smoke(exe, folder):
 
     request = {"profileName": "정리", "groupName": "문서", "input": "자료\r\n검증\n📚"}
     with started(command, port, folder):
+        assert json.loads(settings.read_bytes())["McpEnabled"] is True
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
         assert tools["apply_regex_profile"]["annotations"]["readOnlyHint"]
         group = tool("upsert_regex_group", name="문서")["groupId"]
@@ -117,6 +118,7 @@ def smoke(exe, folder):
                 break
         else:
             raise AssertionError("Listener was left running after MCP was disabled")
+    assert json.loads(settings.read_bytes())["McpEnabled"] is False
     assert cli({"input": "ab", "chain": [{"regex": "(a)(b)", "replace": "$2$1"}]})["output"] == "ba"
     print("Restart, group deletion, MCP shutdown and offline replacement passed.")
 
