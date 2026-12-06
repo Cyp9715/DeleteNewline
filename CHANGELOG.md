@@ -2,11 +2,11 @@
 
 ## 4.0.0 — 2026-12-06
 
-- Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and a Phosphor copy icon for the MCP address.
+- Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and rounded Lucide icons for settings, add and MCP copy.
 - Left-align editor section headings and field labels. Center short regex patterns and replacements, with horizontal scrolling for long values. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
 - Remove the outlines from the floating controls. Hide tooltips and floating captions while dragging cards or rules.
 - Localize editor and tray warnings, input menus and startup errors in English and Korean. Identify the failing rule in preview errors and wrap longer tray messages.
-- Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons with Phosphor icons for settings and new profiles.
+- Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts.
 - Assign or clear shortcuts directly above the regex chain. Keep group selection in the name and description dialog. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
 - Show orange dashed sources and solid destinations for card and rule drags. Remove a group when its last member leaves. Keep Ungroup in the group context menu.
 - Replace notification balloons and native confirmation prompts with themed popups. Notifications count down for five seconds and fade over the last two. Confirmations wait for a choice.

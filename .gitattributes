@@ -63,4 +63,4 @@
 #*.RTF   diff=astextplain
 
 # Preserve the exact upstream bytes verified by packaging/Notices.ps1.
-src/icons/phosphor/* text eol=lf
+src/icons/lucide/* text eol=lf

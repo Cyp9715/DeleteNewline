@@ -8,21 +8,21 @@ try {
     $out.WriteLine('Delete Newline — third-party components')
     # Vendored artwork is outside Cargo's dependency graph. Check the pinned
     # upstream files before including their permission notice in both packages.
-    $icons = Join-Path $PSScriptRoot '..\src\icons\phosphor'
+    $icons = Join-Path $PSScriptRoot '..\src\icons\lucide'
     $expected = @{
-        'gear-six.svg' = '2BB05EC80CC37505A3F21C74989DBB297AB8442A668F5FFBD6A8F7C1D5794C7B'
-        'plus.svg' = 'D688FEB9DD2E41C1721D6906A05A2A42E18CD774762FE706D72B2BDFD91CDDC4'
-        'copy.svg' = '5A892FC6A72866E60C67DB2088A87653CF44B57B1A5D183B36E950CDC5DD66B3'
-        'LICENSE' = 'B5B1F1DA112D18EA2147DECFD48DDC1BF2B5AEB6C265381579340E95B15A2BB2'
+        'settings.svg' = 'C997A30359B065DEEA5B92F9113A74138E54D8DDA1E50075E3ED6E4A911375AA'
+        'plus.svg' = 'DF164A89A79F6826BA89F8CA96FBB40257F3E15F5FFC2E2DD0F043B67B813C8D'
+        'copy.svg' = '88A34AF8750D5C29101ADD697F9E814395B7A28CC796C63F0F1090BAF9C1327D'
+        'LICENSE' = 'B495047BD93A9B06913511076F504DABA17D5BBEB3E0650F3BB53A4220329C57'
     }
     foreach ($file in $expected.Keys) {
         if ((Get-FileHash -LiteralPath (Join-Path $icons $file) -Algorithm SHA256).Hash -ne $expected[$file]) {
-            throw "Phosphor asset changed. Verify the source and license for $file."
+            throw "Lucide asset changed. Verify the source and license for $file."
         }
     }
     $out.WriteLine()
-    $out.WriteLine('----- Phosphor Icons 2.1.1 · Regular · gear-six.svg, plus.svg and copy.svg · MIT -----')
-    $out.WriteLine('https://github.com/phosphor-icons/core/tree/2b75f3ad12b420c9504ef05df8d2564a28f8500e')
+    $out.WriteLine('----- Lucide 1.88.0 · settings.svg, plus.svg and copy.svg · ISC and MIT -----')
+    $out.WriteLine('https://www.npmjs.com/package/lucide-static/v/1.88.0')
     $out.WriteLine([IO.File]::ReadAllText((Join-Path $icons 'LICENSE')))
     $out.WriteLine()
     $out.WriteLine('----- Microsoft Fluent UI · @fluentui/tokens 1.0.0-alpha.25 · MIT -----')
