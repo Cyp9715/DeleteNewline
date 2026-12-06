@@ -4,20 +4,12 @@ using System.Text.RegularExpressions;
 using Delete_Newline.Contracts.Structures;
 using Delete_Newline.Helpers;
 using Delete_Newline.Services;
-using Windows.Globalization;
 using Windows.System;
 
 namespace Delete_Newline.Services.Mcp;
 
-public sealed class DeleteNewlineMcpToolService
+public sealed partial class DeleteNewlineMcpToolService
 {
-    private sealed record OcrLanguageActionDto(
-        string LanguageTag,
-        string DisplayName,
-        string Status,
-        string UseTool,
-        string DeleteTool);
-
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
@@ -26,16 +18,13 @@ public sealed class DeleteNewlineMcpToolService
 
     private readonly IMcpRegexConfigurationRepository _regexRepository;
     private readonly IMcpSettingsRepository _settingsRepository;
-    private readonly IMcpOcrConfigurationRepository _ocrRepository;
 
     public DeleteNewlineMcpToolService(
         IMcpRegexConfigurationRepository regexRepository,
-        IMcpSettingsRepository settingsRepository,
-        IMcpOcrConfigurationRepository ocrRepository)
+        IMcpSettingsRepository settingsRepository)
     {
         _regexRepository = regexRepository;
         _settingsRepository = settingsRepository;
-        _ocrRepository = ocrRepository;
     }
 
     public IReadOnlyList<McpToolDescriptor> ListTools() => ToolDescriptors;
@@ -44,13 +33,34 @@ public sealed class DeleteNewlineMcpToolService
     {
         return
         [
+            .. GroupDescriptors(),
+            new McpToolDescriptor
+            {
+                Name = "apply_regex_profile",
+                Title = "Format agent-supplied text with a shared profile",
+                Description = "Run a saved profile on the input string and return output without touching the clipboard, hotkeys, test sample or settings. Choose a global profileIndex or profileName. Optional groupName or groupId disambiguates names. Set groupId to null for ungrouped profiles.",
+                InputSchema = Schema("""
+                {
+                  "type":"object","required":["input"],"additionalProperties":false,
+                  "properties":{
+                    "input":{"type":"string"},
+                    "profileName":{"type":"string"},
+                    "profileIndex":{"type":"integer","minimum":0},
+                    "groupName":{"type":"string"},
+                    "groupId":{"type":["string","null"],"format":"uuid"}
+                  },
+                  "oneOf":[{"required":["profileIndex"]},{"required":["profileName"]}]
+                }
+                """),
+                ReadOnly = true
+            },
             new McpToolDescriptor
             {
                 Name = "get_regex_profiles",
                 Title = "Get regex profiles",
-                Description = "Return the configured Delete Newline regex profiles, hotkeys, test input text, and regex chains.",
+                Description = "Return profiles with global indices, groups, hotkeys, test input and rules. Omit groupId for all profiles, pass null for ungrouped, or pass a group UUID.",
                 InputSchema = Schema("""
-                { "type": "object", "properties": {}, "additionalProperties": false }
+                { "type": "object", "properties": { "groupId": {"type":["string","null"],"format":"uuid"} }, "additionalProperties": false }
                 """),
                 ReadOnly = true,
                 Destructive = false
@@ -66,6 +76,7 @@ public sealed class DeleteNewlineMcpToolService
                   "properties": {
                     "index": { "type": "integer", "minimum": 0, "description": "Existing zero-based profile index to replace. Omit to append a new profile." },
                     "name": { "type": "string", "description": "Profile display name. Required for new profiles." },
+                    "groupId": { "type": ["string","null"], "format":"uuid", "description":"Existing group ID from get_regex_groups. Null removes membership. Omit to retain it." },
                     "comment": { "type": "string", "description": "Profile description/comment." },
                     "inputText": { "type": "string", "description": "Saved test input text shown on the Regex page." },
                     "input": { "type": "string", "description": "Alias for inputText." },
@@ -226,116 +237,6 @@ public sealed class DeleteNewlineMcpToolService
             },
             new McpToolDescriptor
             {
-                Name = "get_ocr_settings",
-                Title = "Get OCR settings",
-                Description = "Return Delete Newline OCR page settings, including OCR language, available language tags, and OCR hotkey.",
-                InputSchema = Schema("""
-                { "type": "object", "properties": {}, "additionalProperties": false }
-                """),
-                ReadOnly = true,
-                Destructive = false
-            },
-            new McpToolDescriptor
-            {
-                Name = "set_ocr_settings",
-                Title = "Set OCR settings",
-                Description = "Set installed OCR language and/or OCR hotkey. For language changes, call get_ocr_languages first and use a tag whose useTool is set_ocr_settings. Changes save immediately; hotkey re-registers immediately.",
-                InputSchema = Schema("""
-                {
-                  "type": "object",
-                  "properties": {
-                    "languageTag": { "type": "string", "description": "Exact installed OCR language tag from get_ocr_languages where useTool=set_ocr_settings, e.g. en-US or ko-KR. If status=missing, use install_ocr_language instead." },
-                    "language": { "type": "string", "description": "Alias for languageTag." },
-                    "hotkey": {
-                      "description": "Hotkey string like 'Control+Menu+O', 'Alt+Number1', 'Alt+1', 'Ctrl+Backspace', 'Ctrl+Left Arrow', 'Ctrl+Page Up', or 'Ctrl+Backtick', or object with modifiers/key. For keyboard number-row keys use Number0..Number9 (digit text 0..9 is also accepted). Common aliases such as Backspace, Return, Del, Spacebar, Page Up/Page Down, Left/Right/Up/Down Arrow, Backtick, Semicolon, Slash, Backslash, Minus, Equals, Comma, Period, LeftBracket, RightBracket, and Quote are accepted; symbol aliases such as `, ;, /, \\, -, =, ,, ., [, ], and ' are also accepted. Do not send JSON numbers for hotkey keys; Windows virtual-key value 1 means LeftButton, not the keyboard 1 key.",
-                      "oneOf": [
-                        { "type": "string", "description": "Preferred concise form. Examples: Control+Menu+O, Alt+Number1, Alt+1." },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "modifiers": {
-                              "description": "Modifier names as a '+' string such as Control+Menu or an array such as [Control, Menu]. Alt is accepted as an alias for Menu.",
-                              "oneOf": [
-                                { "type": "string" },
-                                { "type": "array", "items": { "type": "string" } }
-                              ]
-                            },
-                            "key": { "type": "string", "description": "Human-friendly key name or Windows.System.VirtualKey name such as O, F1, Enter, Escape, Space, Number1, Backspace, Spacebar, Return, Del, Page Up, Page Down, Left Arrow, Backtick, Semicolon, Slash, Backslash, Minus, Equals, Comma, Period, LeftBracket, RightBracket, or Quote. Symbol aliases like `, ;, /, \\, -, =, ,, ., [, ], and ' are accepted. For keyboard number-row keys use Number0..Number9; digit strings like '1' are accepted and normalized to Number1. Do not send JSON numbers for keys." }
-                          },
-                          "required": ["key"],
-                          "additionalProperties": false
-                        }
-                      ]
-                    }
-                  },
-                  "additionalProperties": false
-                }
-                """),
-                ReadOnly = false,
-                Destructive = true
-            },
-            new McpToolDescriptor
-            {
-                Name = "get_ocr_languages",
-                Title = "Get OCR languages",
-                Description = "List OCR languages. Each manageableLanguages item has status, useTool, and deleteTool. To use a language, call useTool with the exact languageTag. To remove a language, call deleteTool only when it is delete_ocr_language; current has deleteTool=none.",
-                InputSchema = Schema("""
-                { "type": "object", "properties": {}, "additionalProperties": false }
-                """),
-                ReadOnly = true,
-                Destructive = false
-            },
-            new McpToolDescriptor
-            {
-                Name = "install_ocr_language",
-                OpenWorld = true,
-                Title = "Download and apply an OCR language",
-                Description = "Use only for status=missing and useTool=install_ocr_language. Input the exact languageTag copied from get_ocr_languages. Installs the OCR language, selects it, and saves it. May prompt Windows elevation.",
-                InputSchema = Schema("""
-                {
-                  "type": "object",
-                  "properties": {
-                    "languageTag": { "type": "string", "description": "Exact OCR language tag from get_ocr_languages where status=missing and useTool=install_ocr_language, for example ko-KR, ja-JP, en-US, zh-CN, fr-FR, or de-DE." },
-                    "language": { "type": "string", "description": "Alias for languageTag." },
-                    "tag": { "type": "string", "description": "Alias for languageTag." }
-                  },
-                  "anyOf": [
-                    { "required": ["languageTag"] },
-                    { "required": ["language"] },
-                    { "required": ["tag"] }
-                  ],
-                  "additionalProperties": false
-                }
-                """),
-                ReadOnly = false,
-                Destructive = true
-            },
-            new McpToolDescriptor
-            {
-                Name = "delete_ocr_language",
-                Title = "Delete an OCR language",
-                Description = "Use only when deleteTool=delete_ocr_language. Input the exact languageTag copied from get_ocr_languages.deletableLanguageTags. Never delete status=current. May prompt Windows elevation.",
-                InputSchema = Schema("""
-                {
-                  "type": "object",
-                  "properties": {
-                    "languageTag": { "type": "string", "description": "Exact OCR language tag from get_ocr_languages where deleteTool=delete_ocr_language, for example ko-KR, ja-JP, en-US, zh-CN, fr-FR, or de-DE. Do not use status=current." },
-                    "language": { "type": "string", "description": "Alias for languageTag." },
-                    "tag": { "type": "string", "description": "Alias for languageTag." }
-                  },
-                  "anyOf": [
-                    { "required": ["languageTag"] },
-                    { "required": ["language"] },
-                    { "required": ["tag"] }
-                  ],
-                  "additionalProperties": false
-                }
-                """),
-                ReadOnly = false,
-                Destructive = true
-            },
-            new McpToolDescriptor
-            {
                 Name = "get_app_settings",
                 Title = "Get app settings",
                 Description = "Return MCP-visible Delete Newline Settings page values, including MCP enabled state, MCP port, endpoint, notification, start-on-tray, top-most, theme, language, and startup-task support.",
@@ -378,18 +279,15 @@ public sealed class DeleteNewlineMcpToolService
             }
             return toolName switch
             {
-                "get_regex_profiles" => GetRegexProfiles(),
+                "get_regex_groups" or "upsert_regex_group" or "delete_regex_group" or "assign_regex_group" => await GroupToolAsync(toolName, arguments, cancellationToken),
+                "get_regex_profiles" => GetRegexProfiles(arguments),
+                "apply_regex_profile" => await ApplyForAgentAsync(arguments, cancellationToken),
                 "upsert_regex_profile" => await UpsertRegexProfileAsync(arguments, cancellationToken),
                 "insert_regex_chain_item" => await InsertRegexChainItemAsync(arguments, cancellationToken),
                 "update_regex_chain_item" => await UpdateRegexChainItemAsync(arguments, cancellationToken),
                 "delete_regex_chain_item" => await DeleteRegexChainItemAsync(arguments, cancellationToken),
                 "delete_regex_profile" => await DeleteRegexProfileAsync(arguments, cancellationToken),
                 "test_regex_chain" => await TestRegexChainAsync(arguments, cancellationToken),
-                "get_ocr_settings" => GetOcrSettings(),
-                "set_ocr_settings" => await SetOcrSettingsAsync(arguments, cancellationToken),
-                "get_ocr_languages" => GetOcrLanguages(),
-                "install_ocr_language" => await InstallOcrLanguageAsync(arguments, cancellationToken),
-                "delete_ocr_language" => await DeleteOcrLanguageAsync(arguments, cancellationToken),
                 "get_app_settings" => GetAppSettings(),
                 "set_app_setting" => await SetAppSettingAsync(arguments, cancellationToken),
                 _ => McpToolResult.Error($"Unknown tool: {toolName}")
@@ -421,10 +319,20 @@ public sealed class DeleteNewlineMcpToolService
         }
     }
 
-    private McpToolResult GetRegexProfiles()
+    private async Task<McpToolResult> ApplyForAgentAsync(JsonElement args, CancellationToken token)
     {
-        var profiles = _regexRepository.RegexConfigs.Select(ToProfileDto).ToArray();
-        return JsonSuccess(profiles);
+        var profiles = _regexRepository.RegexConfigs.ToArray();
+        var groups = _regexRepository.Groups.ToArray();
+        return JsonSuccess(await Task.Run(() => AgentTextService.Apply(args, profiles, groups, token), token));
+    }
+
+    private McpToolResult GetRegexProfiles(JsonElement args)
+    {
+        bool filter = GetProperty(args, "groupId").HasValue;
+        Guid? group = ReadGroup(args);
+        var profiles = _regexRepository.RegexConfigs.Select((p,i) => (p,i))
+            .Where(x => !filter || x.p.GroupId == group).Select(x => ToProfileDto(x.p,x.i)).ToArray();
+        return JsonSuccess(new { profiles, groups = GroupList() });
     }
 
     private async Task<McpToolResult> UpsertRegexProfileAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -447,6 +355,7 @@ public sealed class DeleteNewlineMcpToolService
 
         RegexPageStructure config = new()
         {
+            GroupId = ReadGroup(arguments, existing?.GroupId),
             HotkeyName = name,
             HotkeyComment = comment,
             Hotkey = hotkey,
@@ -620,79 +529,6 @@ public sealed class DeleteNewlineMcpToolService
         ChainItem[] rules = chain.Select(CloneChainItem).ToArray();
         string output = await Task.Run(() => RegexTextProcessor.Transform(input, rules, cancellationToken), cancellationToken);
         return JsonSuccess(new { input, output });
-    }
-
-    private McpToolResult GetOcrSettings()
-    {
-        return JsonSuccess(new
-        {
-            languageTag = _ocrRepository.LanguageTag,
-            availableLanguageTags = _ocrRepository.AvailableLanguageTags,
-            installableLanguageTags = _ocrRepository.InstallableLanguages.Select(language => language.LanguageTag).ToArray(),
-            hotkey = ToHotkeyDto(_ocrRepository.Hotkey)
-        });
-    }
-
-    private McpToolResult GetOcrLanguages()
-    {
-        OcrLanguageActionDto[] manageableLanguages = BuildManageableLanguageDtos();
-        string[] deletableLanguageTags = manageableLanguages
-            .Where(item => item.DeleteTool == "delete_ocr_language")
-            .Select(item => item.LanguageTag)
-            .ToArray();
-
-        return JsonSuccess(new
-        {
-            languageTag = _ocrRepository.LanguageTag,
-            availableLanguageTags = _ocrRepository.AvailableLanguageTags,
-            availableLanguages = _ocrRepository.AvailableLanguages.Select(ToOcrLanguageDto).ToArray(),
-            installableLanguageTags = _ocrRepository.InstallableLanguages.Select(language => language.LanguageTag).ToArray(),
-            installableLanguages = _ocrRepository.InstallableLanguages.Select(ToOcrLanguageDto).ToArray(),
-            deletableLanguageTags,
-            manageableLanguages,
-            recommendedWorkflow = "Call get_ocr_languages. To use a language, copy languageTag and call its useTool: set_ocr_settings for status=installed, install_ocr_language for status=missing, none for status=current. To delete, call deleteTool only when it equals delete_ocr_language. Never delete status=current."
-        });
-    }
-
-    private async Task<McpToolResult> InstallOcrLanguageAsync(JsonElement arguments, CancellationToken cancellationToken)
-    {
-        string languageTag = GetString(arguments, "languageTag") ?? GetString(arguments, "language") ?? GetString(arguments, "tag") ?? throw new ArgumentException("languageTag is required. Call get_ocr_languages and copy an exact languageTag whose useTool is install_ocr_language.");
-
-        McpOcrLanguageInstallResult result = await _ocrRepository.InstallAndApplyLanguageAsync(languageTag, cancellationToken);
-        return result.Success
-            ? JsonSuccess(result)
-            : McpToolResult.Error(result.Message);
-    }
-
-    private async Task<McpToolResult> DeleteOcrLanguageAsync(JsonElement arguments, CancellationToken cancellationToken)
-    {
-        string languageTag = GetString(arguments, "languageTag") ?? GetString(arguments, "language") ?? GetString(arguments, "tag") ?? throw new ArgumentException("languageTag is required. Call get_ocr_languages and copy an exact languageTag whose deleteTool is delete_ocr_language.");
-
-        McpOcrLanguageDeleteResult result = await _ocrRepository.DeleteLanguageAsync(languageTag, cancellationToken);
-        return result.Success
-            ? JsonSuccess(result)
-            : McpToolResult.Error(result.Message);
-    }
-
-    private async Task<McpToolResult> SetOcrSettingsAsync(JsonElement arguments, CancellationToken cancellationToken)
-    {
-        string? languageTag = GetString(arguments, "languageTag") ?? GetString(arguments, "language");
-        HotkeyStructure? hotkey = GetProperty(arguments, "hotkey") is JsonElement hotkeyElement
-            ? ParseHotkey(hotkeyElement)
-            : null;
-
-        if (string.IsNullOrWhiteSpace(languageTag) && hotkey == null)
-        {
-            throw new ArgumentException("Provide languageTag and/or hotkey.");
-        }
-
-        await _ocrRepository.SetAsync(languageTag, hotkey, cancellationToken);
-        return JsonSuccess(new
-        {
-            saved = true,
-            languageTag = _ocrRepository.LanguageTag,
-            hotkey = ToHotkeyDto(_ocrRepository.Hotkey)
-        });
     }
 
     private McpToolResult GetAppSettings()
@@ -901,6 +737,7 @@ public sealed class DeleteNewlineMcpToolService
     {
         return new RegexPageStructure
         {
+            GroupId = source.GroupId,
             HotkeyName = source.HotkeyName,
             HotkeyComment = source.HotkeyComment,
             Hotkey = CloneHotkey(source.Hotkey),
@@ -928,6 +765,7 @@ public sealed class DeleteNewlineMcpToolService
         return new
         {
             index,
+            groupId = config.GroupId,
             name = config.HotkeyName,
             comment = config.HotkeyComment,
             inputText = config.InputText,
@@ -937,74 +775,6 @@ public sealed class DeleteNewlineMcpToolService
                 regex = item.RegexExpression ?? string.Empty,
                 replace = item.Replace ?? string.Empty
             }).ToArray()
-        };
-    }
-
-    private static bool LanguageTagsMatch(string? first, string? second)
-    {
-        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second))
-        {
-            return false;
-        }
-
-        string trimmedFirst = first.Trim();
-        string trimmedSecond = second.Trim();
-        if (trimmedFirst.Equals(trimmedSecond, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        try
-        {
-            string canonicalFirst = new Language(trimmedFirst).LanguageTag;
-            string canonicalSecond = new Language(trimmedSecond).LanguageTag;
-            return canonicalFirst.Equals(trimmedSecond, StringComparison.OrdinalIgnoreCase)
-                || trimmedFirst.Equals(canonicalSecond, StringComparison.OrdinalIgnoreCase)
-                || canonicalFirst.Equals(canonicalSecond, StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private OcrLanguageActionDto[] BuildManageableLanguageDtos()
-    {
-        string? currentLanguageTag = _ocrRepository.LanguageTag;
-        IEnumerable<OcrLanguageActionDto> installedLanguages = _ocrRepository.AvailableLanguages.Select(language =>
-        {
-            bool isCurrent = LanguageTagsMatch(language.LanguageTag, currentLanguageTag);
-            return new OcrLanguageActionDto(
-                language.LanguageTag,
-                language.DisplayName,
-                Status: isCurrent ? "current" : "installed",
-                UseTool: isCurrent ? "none" : "set_ocr_settings",
-                DeleteTool: isCurrent ? "none" : "delete_ocr_language");
-        });
-
-        IEnumerable<OcrLanguageActionDto> installableLanguages = _ocrRepository.InstallableLanguages
-            .Where(language => !_ocrRepository.AvailableLanguageTags.Any(installedTag => LanguageTagsMatch(installedTag, language.LanguageTag)))
-            .Select(language => new OcrLanguageActionDto(
-                language.LanguageTag,
-                language.DisplayName,
-                Status: "missing",
-                UseTool: "install_ocr_language",
-                DeleteTool: "none"));
-
-        return installedLanguages
-            .Concat(installableLanguages)
-            .GroupBy(language => language.LanguageTag, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .OrderBy(language => language.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
-    }
-
-    private static object ToOcrLanguageDto(McpOcrLanguageInfo language)
-    {
-        return new
-        {
-            languageTag = language.LanguageTag,
-            displayName = language.DisplayName
         };
     }
 

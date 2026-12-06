@@ -5,6 +5,16 @@ namespace Delete_Newline.Contracts.Structures;
 
 public partial class RegexPageStructure : ObservableObject
 {
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public Guid? GroupId { get; set; }
+
+    public RegexPageStructure WithGroup(Guid? id) => new()
+    {
+        GroupId = id, HotkeyName = HotkeyName, HotkeyComment = HotkeyComment,
+        InputText = InputText, TestInputLineEnding = TestInputLineEnding,
+        RegexChain = RegexChain, Hotkey = Hotkey, IsRegistrationFailed = IsRegistrationFailed
+    };
+
     [ObservableProperty]
     public string _HotkeyName = "New Hotkey";
 

@@ -1,228 +1,129 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 using Delete_Newline.Contracts.Structures;
 using Delete_Newline.Helpers;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Delete_Newline.Services;
 
-public class ClipboardMonitorService
+internal sealed class ClipboardMonitorService(nint window, Action<string, string> notify, Func<bool> korean)
 {
-    private const int ClipboardReadAttempts = 6;
-    private static readonly TimeSpan ClipboardReadRetryDelay = TimeSpan.FromMilliseconds(150);
-    private static readonly TimeSpan ClipboardReadTimeout = TimeSpan.FromMilliseconds(750);
+    private readonly PendingHotkeyCopy _pending = new();
+    private RegexPageStructure? _profile;
+    private uint _priorVersion;
+    private int _generation;
+    private readonly SemaphoreSlim _serial = new(1);
 
-    private readonly RegexService _regexService;
-    private readonly NotificationService _notificationService;
-    private readonly RegexCollectSaveService _regexCollectSaveService;
-    private readonly SemaphoreSlim _processingLock = new(1, 1);
-    private bool _isMonitoring;
-
-    public ClipboardMonitorService(RegexService regexService, NotificationService notificationService, RegexCollectSaveService regexCollectSaveService)
+    public void Clear()
     {
-        _regexService = regexService ?? throw new ArgumentNullException(nameof(regexService));
-        _notificationService = notificationService ?? throw new ArgumentNullException(nameof(notificationService));
-        _regexCollectSaveService = regexCollectSaveService ?? throw new ArgumentNullException(nameof(regexCollectSaveService));
+        _generation++;
+        _pending.Clear();
+        _profile = null;
     }
 
-    public void StartMonitoring()
+    public void Copy(int id, RegexPageStructure profile)
     {
-        if (_isMonitoring)
-        {
-            return;
-        }
+        Clear();
+        _profile = profile;
+        _priorVersion = GetClipboardSequenceNumber();
+        _pending.Set(id);
+        if (!VirtualInputHelper.SendCtrlC()) Clear();
+    }
 
+    public async Task ChangedAsync()
+    {
+        if (_profile is not { } profile || GetClipboardSequenceNumber() == _priorVersion) return;
+        _profile = null;
+        if (!_pending.TryConsume(out _)) return;
+        int generation = _generation;
+        uint initial = GetClipboardSequenceNumber();
+        await _serial.WaitAsync();
         try
         {
-            Clipboard.ContentChanged += OnClipboardContentChanged;
-            _isMonitoring = true;
-            Debug.WriteLine("[ClipboardMonitorService] Clipboard monitoring started.");
+            if (generation != _generation || GetClipboardSequenceNumber() != initial) return;
+            var snapshot = await ClipboardTextSnapshot.ReadAsync(GetClipboardSequenceNumber, ReadAsync);
+            if (snapshot == null || generation != _generation || snapshot.Version != GetClipboardSequenceNumber()) return;
+            string result = await Task.Run(() => RegexTextProcessor.Transform(snapshot.Text, profile.RegexChain.ChainItems));
+            if (generation != _generation || snapshot.Version != GetClipboardSequenceNumber()) return;
+            bool modified = snapshot.Text != result;
+            if (modified && !await PublishAsync(result, snapshot.Version, generation)) return;
+            bool ko = korean();
+            notify(modified ? (ko ? "텍스트를 변환했습니다" : "Text transformed") :
+                (ko ? "일치하는 항목이 없습니다" : "No matching text"), $"{profile.HotkeyName}  ·  {profile.Hotkey}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is ArgumentException or System.Text.RegularExpressions.RegexMatchTimeoutException or TimeoutException)
         {
-            Debug.WriteLine($"[ClipboardMonitorService] Error starting clipboard monitoring: {ex.Message}");
+            notify(korean() ? "규칙 실행 실패" : "Rule failed",
+                korean() ? "복사한 원문을 유지했습니다." : "The copied text was left unchanged.");
         }
+        finally { _serial.Release(); }
     }
 
-    public void StopMonitoring()
+    private static async Task<string?> ReadAsync()
     {
-        if (_isMonitoring == false)
+        uint initial = GetClipboardSequenceNumber();
+        for (int attempt = 0; attempt < 6; attempt++)
         {
-            return;
-        }
-
-        Clipboard.ContentChanged -= OnClipboardContentChanged;
-        _isMonitoring = false;
-        Debug.WriteLine("[ClipboardMonitorService] Clipboard monitoring stopped.");
-    }
-
-    public void RestartMonitoring()
-    {
-        StopMonitoring();
-        StartMonitoring();
-    }
-
-    private async void OnClipboardContentChanged(object? sender, object e)
-    {
-        if (App.TryConsumeActiveHotkeyIdForCopy(out int triggeredHotkeyId) == false)
-        {
-            Debug.WriteLine("[ClipboardMonitorService] Clipboard change ignored because no hotkey is pending.");
-            return;
-        }
-
-        string? beforeText = null;
-        bool lockAcquired = false;
-        try
-        {
-            await _processingLock.WaitAsync();
-            lockAcquired = true;
-            ClipboardTextSnapshot? snapshot = await ClipboardTextSnapshot.ReadAsync(
-                GetClipboardSequenceNumber, TryReadClipboardTextAsync);
-            if (snapshot == null)
-            {
-                Debug.WriteLine($"[ClipboardMonitorService] Clipboard text read timed out for Hotkey ID: {triggeredHotkeyId}.");
-                return;
-            }
-
-            beforeText = snapshot.Text;
-            uint clipboardVersion = snapshot.Version;
-            Debug.WriteLine($"[ClipboardMonitorService] Clipboard change by Hotkey ID: {triggeredHotkeyId}. Applying regex rules.");
-            if (GetClipboardSequenceNumber() != clipboardVersion) return;
-            string afterText = await _regexService.ApplyRegexRulesAsync(beforeText, triggeredHotkeyId);
-
-            // Do not overwrite a newer copy while a long-running rule was executing.
-            if (GetClipboardSequenceNumber() == clipboardVersion)
-            {
-                if (beforeText != afterText)
-                {
-                    // Text was modified
-                    UpdateClipboardContent(afterText, triggeredHotkeyId, true);
-                }
-                else
-                {
-                    // Text was not modified - no matching rules
-                    UpdateClipboardContent(afterText, triggeredHotkeyId, false);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException or TimeoutException)
-        {
-            Debug.WriteLine($"[ClipboardMonitorService] Regex failed: {ex.Message}");
-            _notificationService.ShowSystemNotification(
-                "Notification_RegexFailed_Title", "Notification_RegexFailed_Message", force: false, addTag: true);
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"[ClipboardMonitorService] Error processing clipboard content: {ex.Message}");
-        }
-        finally
-        {
-            if (lockAcquired)
-            {
-                _processingLock.Release();
-            }
-        }
-    }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
-
-    private async Task<string?> TryReadClipboardTextAsync()
-    {
-        for (int attempt = 0; attempt < ClipboardReadAttempts; attempt++)
-        {
+            if (initial != GetClipboardSequenceNumber()) return null;
             try
             {
-                DataPackageView dataPackageView = Clipboard.GetContent();
-                if (dataPackageView.Contains(StandardDataFormats.Text) == false)
-                {
-                    Debug.WriteLine("[ClipboardMonitorService] Clipboard content is not text yet.");
-                }
-                else
-                {
-                    return await dataPackageView.GetTextAsync().AsTask().WaitAsync(ClipboardReadTimeout);
-                }
+                var data = Clipboard.GetContent();
+                if (data.Contains(StandardDataFormats.Text))
+                    return await data.GetTextAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(750));
             }
-            catch (TimeoutException)
-            {
-                Debug.WriteLine($"[ClipboardMonitorService] Timed out while reading clipboard text on attempt {attempt + 1}.");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[ClipboardMonitorService] Clipboard read attempt {attempt + 1} failed: {ex.Message}");
-            }
-
-            await Task.Delay(ClipboardReadRetryDelay);
+            catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException) { }
+            if (attempt < 5) await Task.Delay(150);
         }
-
         return null;
     }
 
-    private void UpdateClipboardContent(string text, int triggeredHotkeyId, bool wasModified)
+    private async Task<bool> PublishAsync(string text, uint version, int generation)
     {
-        var dataPackage = new DataPackage();
-        dataPackage.SetText(text);
-        
+        // Allocate before taking ownership. Recheck the sequence *inside* the
+        // clipboard lock so a newer copy cannot race the write.
+        nint memory = Allocate(text);
         try
         {
-            if (wasModified)
+            for (int i = 0; i < 6; i++)
             {
-                Clipboard.SetContent(dataPackage);
-            }
-
-            if (_notificationService.GetEnableNotification())
-            {
-                if (wasModified)
+                if (generation != _generation || GetClipboardSequenceNumber() != version) return false;
+                if (OpenClipboard(window))
                 {
-                    ShowModifiedNotification(triggeredHotkeyId);
+                    try
+                    {
+                        if (GetClipboardSequenceNumber() != version) return false;
+                        if (!EmptyClipboard() || SetClipboardData(13, memory) == 0)
+                            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                        memory = 0;
+                        return true;
+                    }
+                    finally { CloseClipboard(); }
                 }
-                else
-                {
-                    _notificationService.ShowSystemNotification(
-                        titleKey: "Notification_TextNotModified_Title",
-                        messageKey: "Notification_TextNotModified_Message",
-                        force: false,
-                        addTag: true
-                    );
-                }
+                await Task.Delay(50);
             }
+            return false;
         }
-        catch (Exception exSetContent)
-        {
-            Debug.WriteLine($"[ClipboardMonitorService] Error setting clipboard content: {exSetContent.Message}");
-        }
+        finally { if (memory != 0) GlobalFree(memory); }
     }
 
-    private void ShowModifiedNotification(int hotkeyId)
+    private static unsafe nint Allocate(string text)
     {
-        RegexPageStructure? hotkeyStructure = _regexCollectSaveService.GetRegexStructureByHotkeyId(hotkeyId);
-        if (hotkeyStructure == null)
-        {
-            return;
-        }
-
-        string displayHotkey = HotkeyFormatter.GetDisplayText(hotkeyStructure.Hotkey.Modifiers, hotkeyStructure.Hotkey.Key);
-        string messageKey;
-        object[] messageArgs;
-
-        if (string.IsNullOrWhiteSpace(hotkeyStructure.HotkeyName))
-        {
-            messageKey = "Notification_ActionForHotkeyCompleted_Message";
-            messageArgs = new object[] { displayHotkey };
-        }
-        else
-        {
-            messageKey = "Notification_ActionForHotkeyWithNameCompleted_Message";
-            messageArgs = new object[] { hotkeyStructure.HotkeyName, displayHotkey };
-        }
-
-        _notificationService.ShowSystemNotification(
-            titleKey: "Notification_TextModified_Title",
-            messageKey: messageKey,
-            force: false,
-            addTag: true,
-            messageArgs: messageArgs
-        );
+        nuint size = checked(((nuint)text.Length + 1) * 2);
+        nint handle = GlobalAlloc(0x42, size);
+        if (handle == 0) throw new OutOfMemoryException();
+        nint data = GlobalLock(handle);
+        if (data == 0) { GlobalFree(handle); throw new OutOfMemoryException(); }
+        try { text.AsSpan().CopyTo(new Span<char>((void*)data, text.Length)); }
+        finally { GlobalUnlock(handle); }
+        return handle;
     }
+
+    [DllImport("user32")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32")] private static extern bool OpenClipboard(nint hwnd);
+    [DllImport("user32")] private static extern bool CloseClipboard();
+    [DllImport("user32", SetLastError = true)] private static extern bool EmptyClipboard();
+    [DllImport("user32", SetLastError = true)] private static extern nint SetClipboardData(uint format, nint handle);
+    [DllImport("kernel32")] private static extern nint GlobalAlloc(uint flags, nuint bytes);
+    [DllImport("kernel32")] private static extern nint GlobalLock(nint handle);
+    [DllImport("kernel32")] private static extern bool GlobalUnlock(nint handle);
+    [DllImport("kernel32")] private static extern nint GlobalFree(nint handle);
 }

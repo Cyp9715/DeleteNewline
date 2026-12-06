@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.0.0 — 2026-12-06
+
+- Move the editor to Rust and GPUI, retaining the profile cards, ordered rule editor, sample preview and settings layout.
+- Close the editor process when the window closes. Keep an event-driven Windows tray host for shortcuts and the optional local MCP server.
+- Remove the screen capture and optical character recognition components, settings and MCP tools.
+- Group profiles by purpose, preserve existing profile shortcuts and move profiles back to Ungrouped when deleting a group.
+- Add the bundled Codex skill, an offline JSON command and the read-only `apply_regex_profile` MCP tool. Keyboard shortcuts and agent requests share one catalog and one .NET regex engine.
+- Build a per-user x64 MSI and a separate unsigned Store MSIX.
+
 ## 3.2.7 — 2026-11-05
 
 - Match the MCP title, description, and right-side controls to the other Settings cards, with the copyable URL below the description.

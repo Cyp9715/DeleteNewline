@@ -68,15 +68,14 @@ public class HotkeyRegistrationTests
     }
 
     [Fact]
-    public void RegexAndOcrCannotClaimTheSameSuspendedShortcut()
+    public void TwoProfilesCannotClaimTheSameSuspendedShortcut()
     {
         var os = new FakeRegistration();
         os.Manager.Register(AltF1, HotkeyType.Regex);
         os.Manager.SetWindowActive(true);
         os.Manager.SetRecording(new object(), true);
         Assert.True(os.Manager.Contains(AltF1));
-        Assert.False(os.Manager.Register(AltF1, HotkeyType.Ocr));
-        os.Manager.Unregister(AltF1, HotkeyType.Ocr);
+        Assert.False(os.Manager.Register(AltF1, HotkeyType.Regex));
         Assert.True(os.Manager.Contains(AltF1, HotkeyType.Regex));
     }
 
@@ -89,11 +88,15 @@ public class HotkeyRegistrationTests
         os.Manager.SetWindowActive(true);
         os.Manager.SetRecording(recorder, true);
         os.AllowRegistration = false;
+        Assert.False(os.Manager.IsUnavailable(AltF1));
         os.Manager.SetWindowActive(false);
+        Assert.True(os.Manager.IsUnavailable(AltF1));
+        Assert.True(os.Manager.HasUnavailable);
         Assert.Empty(os.Active);
         Assert.True(os.Manager.Contains(AltF1));
         os.AllowRegistration = true;
         os.Manager.Refresh();
+        Assert.False(os.Manager.HasUnavailable);
         Assert.Contains(AltF1, os.Active);
     }
 

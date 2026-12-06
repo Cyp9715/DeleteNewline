@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Microsoft.Extensions.DependencyInjection;
+
 
 namespace Delete_Newline.Services.Mcp;
 
@@ -10,14 +10,14 @@ public sealed class McpAccessService
     public const int DefaultPort = McpPortPolicy.DefaultPort;
 
     private readonly SettingsFileService _settingsFileService;
-    private readonly IServiceProvider _serviceProvider;
+    private readonly Func<LocalMcpHttpServerService> _serviceProvider;
     private readonly SemaphoreSlim _stateLock = new(1, 1);
 
     private bool _enableMcp;
     private int _mcpPort = DefaultPort;
     private bool _initialized;
 
-    public McpAccessService(SettingsFileService settingsFileService, IServiceProvider serviceProvider)
+    public McpAccessService(SettingsFileService settingsFileService, Func<LocalMcpHttpServerService> serviceProvider)
     {
         _settingsFileService = settingsFileService;
         _serviceProvider = serviceProvider;
@@ -79,8 +79,8 @@ public sealed class McpAccessService
         await _stateLock.WaitAsync();
         try
         {
-            _enableMcp = enable;
             await _settingsFileService.SaveSettingAsync(McpEnabledSettingsKey, enable);
+            _enableMcp = enable;
 
             if (enable)
             {
@@ -142,8 +142,8 @@ public sealed class McpAccessService
                 return;
             }
 
-            _mcpPort = port;
             await _settingsFileService.SaveSettingAsync(McpPortSettingsKey, port);
+            _mcpPort = port;
             McpPortChanged?.Invoke(this, port);
         }
         finally
@@ -154,7 +154,7 @@ public sealed class McpAccessService
 
     public async Task StopServerAsync()
     {
-        LocalMcpHttpServerService server = _serviceProvider.GetRequiredService<LocalMcpHttpServerService>();
+        LocalMcpHttpServerService server = _serviceProvider();
         await server.StopAsync();
     }
 
@@ -165,7 +165,7 @@ public sealed class McpAccessService
             return;
         }
 
-        LocalMcpHttpServerService server = _serviceProvider.GetRequiredService<LocalMcpHttpServerService>();
+        LocalMcpHttpServerService server = _serviceProvider();
         await server.StartAsync(_mcpPort);
     }
 }

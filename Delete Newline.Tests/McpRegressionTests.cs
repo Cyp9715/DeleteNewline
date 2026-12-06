@@ -20,7 +20,7 @@ public sealed class McpRegressionTests
         {
             RegexChain = new RegexChainStructure { ChainItems = [new ChainItem { RegexExpression = "a", Replace = "b" }] }
         });
-        var service = new DeleteNewlineMcpToolService(repository, new InMemoryMcpSettingsRepository(), new InMemoryMcpOcrConfigurationRepository());
+        var service = new DeleteNewlineMcpToolService(repository, new InMemoryMcpSettingsRepository());
         using var arguments = JsonDocument.Parse($$"""{"input":"a","profileIndex":{{index}},"index":0}""");
         var result = await service.ExecuteAsync("test_regex_chain", arguments.RootElement, CancellationToken.None);
         Assert.True(result.IsError);

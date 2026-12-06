@@ -44,11 +44,11 @@ public static class RegexTextProcessor
         foreach (ChainItem chainItem in chainItems)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            currentText = Replace(currentText, chainItem.RegexExpression, chainItem.Replace);
             if (Stopwatch.GetElapsedTime(started) > ChainTimeout)
             {
                 throw new TimeoutException("The regex chain exceeded its two-second time limit.");
             }
-            currentText = Replace(currentText, chainItem.RegexExpression, chainItem.Replace);
         }
         return currentText;
     }

@@ -1,8 +1,7 @@
-name: Windows build and tests
+name: Windows x64 build and tests
 
 on:
   push:
-    branches: [WinUI3]
   pull_request:
   workflow_dispatch:
 
@@ -10,28 +9,34 @@ permissions:
   contents: read
 
 jobs:
-  tests:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-      - run: dotnet test "Delete Newline.Tests/Delete Newline.Tests.csproj" -c Release --logger trx
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: test-results
-          path: '**/TestResults/*.trx'
-
   build:
     runs-on: windows-latest
-    strategy:
-      matrix:
-        platform: [x64, ARM64]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet build "Delete Newline/Delete Newline.csproj" -c Release -p:Platform=${{ matrix.platform }} -p:AppxPackageSigningEnabled=false -p:GenerateAppxPackageOnBuild=false
+      - name: Prepare the Rust toolchain and WiX
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+          dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run both test suites and build MSI and MSIX
+        shell: pwsh
+        run: |
+          ./packaging/Build.ps1 -Wix "$env:RUNNER_TEMP\wix\wix.exe" -BuildRoot "$env:RUNNER_TEMP\dn"
+      - name: Test the published host in a disposable profile directory
+        shell: pwsh
+        run: |
+          $exe = Get-Item "$env:RUNNER_TEMP\dn\*\app\DeleteNewline.exe"
+          python packaging/smoke.py $exe.FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DeleteNewline-windows-x64-unsigned
+          path: |
+            dist/*.msi
+            dist/*.msix
+          if-no-files-found: error

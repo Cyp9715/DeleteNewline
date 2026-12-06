@@ -15,6 +15,16 @@ public sealed class InMemoryRegexConfigurationRepository : IMcpRegexConfiguratio
 
     public int SaveCount { get; private set; }
 
+    public IReadOnlyList<RegexGroup> Groups { get; private set; } = [];
+
+    public Task ReplaceCatalogAsync(IReadOnlyList<RegexGroup> groups, IReadOnlyList<RegexPageStructure> profiles, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        RegexGroups.Validate(groups, profiles);
+        Groups = groups.ToArray();
+        return ReplaceAllAsync(profiles.ToArray(), token);
+    }
+
     public Task UpsertAsync(int? index, RegexPageStructure config, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -7,11 +7,11 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
 
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap rescap desktop">
 
   <Identity
     Publisher="CN=0EB9F685-7CC3-4B9F-8F3E-BA45BA39030A"
-    Version="3.2.7.0"  Name="62164CypSoft.DeleteNewline"/>
+    Version="4.0.0.0"  ProcessorArchitecture="x64" Name="62164CypSoft.DeleteNewline"/>
 
   <Properties>
     <DisplayName>Delete Newline</DisplayName>
@@ -31,8 +31,8 @@
 
   <Applications>  
     <Application Id="App"
-      Executable="$targetnametoken$.exe"
-      EntryPoint="$targetentrypoint$">
+      Executable="DeleteNewline.exe"
+      EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Delete Newline"
         Description="Delete Newline"
@@ -47,7 +47,7 @@
           <desktop:Extension Category="windows.startupTask">
             <desktop:StartupTask
                 TaskId="DeleteNewlineStartupTask"
-                Enabled="true"
+                Enabled="false"
                 DisplayName="Delete Newline" />
           </desktop:Extension>
         </Extensions>

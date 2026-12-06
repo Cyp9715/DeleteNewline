@@ -31,9 +31,7 @@ public static class HotkeyRegister
     private static void UnregisterNative(Hotkey hotkey) =>
         _ = UnregisterHotKey(WindowHandle, HotkeyHasher.GenerateHotkeyHash(hotkey));
 
-    private static nint WindowHandle => MainWindow.hwnd != nint.Zero
-        ? MainWindow.hwnd
-        : throw new InvalidOperationException("MainWindow hwnd is not initialized.");
+    internal static nint WindowHandle { get; set; }
 
     public static bool RegisterHotkey(Hotkey hotkey, HotkeyType type = HotkeyType.Regex) => Registrations.Register(hotkey, type);
     public static void UnregisterHotkey(Hotkey hotkey, HotkeyType type = HotkeyType.Regex) => Registrations.Unregister(hotkey, type);
@@ -41,9 +39,8 @@ public static class HotkeyRegister
 
     // Includes temporarily suspended app shortcuts; RegisterNative checks other apps.
     public static bool IsHotkeyRegisteredGlobally(Hotkey hotkey) => Registrations.Contains(hotkey);
-
-    public static int? GetOcrHotkeyId() => Registrations.GetHotkey(HotkeyType.Ocr) is { } hotkey
-        ? HotkeyHasher.GenerateHotkeyHash(hotkey) : null;
+    internal static bool IsUnavailable(Hotkey hotkey) => Registrations.IsUnavailable(hotkey);
+    internal static bool HasUnavailable => Registrations.HasUnavailable;
 
     public static void SetRecording(object recorder, bool recording) => Registrations.SetRecording(recorder, recording);
     public static void SetWindowActive(bool active) => Registrations.SetWindowActive(active);

@@ -9,8 +9,6 @@ namespace Delete_Newline.Services;
 public sealed class SettingsImportApplyService
 {
     private const string RegexCollectionSettingsKey = "RegexCollection";
-    private const string OcrHotkeySettingsKey = "OCR_Hotkey";
-    private const string OcrLanguageTagSettingsKey = "OCR_LanguageTag";
 
     private static readonly string[] AppSettingKeysToApply =
     [
@@ -26,26 +24,25 @@ public sealed class SettingsImportApplyService
 
     private readonly IMcpSettingsRepository _settingsRepository;
     private readonly IMcpRegexConfigurationRepository _regexRepository;
-    private readonly IMcpOcrConfigurationRepository _ocrRepository;
 
     public SettingsImportApplyService(
         IMcpSettingsRepository settingsRepository,
-        IMcpRegexConfigurationRepository regexRepository,
-        IMcpOcrConfigurationRepository ocrRepository)
+        IMcpRegexConfigurationRepository regexRepository)
     {
         _settingsRepository = settingsRepository;
         _regexRepository = regexRepository;
-        _ocrRepository = ocrRepository;
     }
 
     public async Task ApplyAsync(IReadOnlyDictionary<string, JToken> importedSettings, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Check references before changing the listening port or OS settings.
+        var catalog = ReadCatalog(importedSettings);
         await ApplyMcpSettingsAsync(importedSettings, cancellationToken);
         await ApplyAppSettingsAsync(importedSettings, cancellationToken);
-        await ApplyRegexSettingsAsync(importedSettings, cancellationToken);
-        await ApplyOcrSettingsAsync(importedSettings, cancellationToken);
+        if (catalog is { } next)
+            await _regexRepository.ReplaceCatalogAsync(next.Groups, next.Profiles, cancellationToken);
     }
 
     private async Task ApplyMcpSettingsAsync(IReadOnlyDictionary<string, JToken> importedSettings, CancellationToken cancellationToken)
@@ -101,30 +98,20 @@ public sealed class SettingsImportApplyService
         }
     }
 
-    private async Task ApplyRegexSettingsAsync(IReadOnlyDictionary<string, JToken> importedSettings, CancellationToken cancellationToken)
+    private (List<RegexGroup> Groups, List<RegexPageStructure> Profiles)? ReadCatalog(
+        IReadOnlyDictionary<string, JToken> importedSettings)
     {
-        if (!importedSettings.TryGetValue(RegexCollectionSettingsKey, out JToken? token))
+        if (!importedSettings.TryGetValue(RegexCollectionSettingsKey, out JToken? token) && !importedSettings.ContainsKey("RegexGroups"))
         {
-            return;
+            return null;
         }
 
-        List<RegexPageStructure> regexConfigs = token.ToObject<List<RegexPageStructure>>(Serializer) ?? [];
-        regexConfigs = regexConfigs.Select(NormalizeRegexConfig).ToList();
-        await _regexRepository.ReplaceAllAsync(regexConfigs, cancellationToken);
-    }
-
-    private Task ApplyOcrSettingsAsync(IReadOnlyDictionary<string, JToken> importedSettings, CancellationToken cancellationToken)
-    {
-        string? languageTag = TryReadValue(importedSettings, OcrLanguageTagSettingsKey, out string? importedLanguageTag)
-            ? importedLanguageTag
-            : null;
-        HotkeyStructure? hotkey = TryReadValue(importedSettings, OcrHotkeySettingsKey, out HotkeyStructure? importedHotkey)
-            ? importedHotkey
-            : null;
-
-        return languageTag != null || hotkey != null
-            ? _ocrRepository.SetAsync(languageTag, hotkey, cancellationToken)
-            : Task.CompletedTask;
+        List<RegexPageStructure> regexConfigs = token == null ? [.._regexRepository.RegexConfigs] :
+            (token.ToObject<List<RegexPageStructure?>>(Serializer) ?? []).Select(NormalizeRegexConfig).ToList();
+        var groups = importedSettings.TryGetValue("RegexGroups", out var raw)
+            ? raw.ToObject<List<RegexGroup>>(Serializer) ?? [] : new List<RegexGroup>();
+        RegexGroups.Validate(groups, regexConfigs);
+        return (groups, regexConfigs);
     }
 
     private static bool TryReadValue<T>(IReadOnlyDictionary<string, JToken> settings, string key, out T? value)
@@ -139,7 +126,7 @@ public sealed class SettingsImportApplyService
         return false;
     }
 
-    private static RegexPageStructure NormalizeRegexConfig(RegexPageStructure? config)
+    internal static RegexPageStructure NormalizeRegexConfig(RegexPageStructure? config)
     {
         config ??= new RegexPageStructure();
         config.HotkeyName ??= "New Hotkey";

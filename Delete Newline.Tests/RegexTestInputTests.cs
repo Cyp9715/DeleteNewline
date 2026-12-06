@@ -86,7 +86,7 @@ public sealed class RegexTestInputTests
     public async Task McpSamplesKeepExactInputAndHaveAnExplicitEditorFormat(string input, TestInputLineEnding format)
     {
         var repository = new InMemoryRegexConfigurationRepository();
-        var service = new DeleteNewlineMcpToolService(repository, new InMemoryMcpSettingsRepository(), new InMemoryMcpOcrConfigurationRepository());
+        var service = new DeleteNewlineMcpToolService(repository, new InMemoryMcpSettingsRepository());
         using JsonDocument arguments = JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { name = "test", inputText = input, chain = Array.Empty<object>() }));
         Assert.False((await service.ExecuteAsync("upsert_regex_profile", arguments.RootElement, default)).IsError);
         Assert.Equal(input, repository.RegexConfigs[0].InputText);

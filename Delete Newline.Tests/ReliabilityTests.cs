@@ -70,25 +70,6 @@ public sealed class ReliabilityTests
         Assert.False(copy.TryConsume(out _));
     }
 
-    [Theory]
-    [InlineData(16000, 9000, 1, 4096, 4096, 2304)]
-    [InlineData(1, 10000, 0.01, 4096, 1, 100)]
-    [InlineData(200, 100, 2, 4096, 400, 200)]
-    public void OcrSizesStayWithinEngineLimits(int width, int height, double scale, int max, int expectedWidth, int expectedHeight)
-    {
-        Assert.Equal(new Size(expectedWidth, expectedHeight), OcrImageSizing.Fit(width, height, scale, max));
-    }
-
-    [Fact]
-    public void OcrSelectionUsesDpiAndClampsOutsideDrags()
-    {
-        Assert.Equal(new Rectangle(150, 300, 300, 150), OcrImageSizing.SelectionToPixels(
-            new RectangleF(100, 200, 200, 100), new SizeF(2560, 1440), new Size(3840, 2160)));
-        Assert.Equal(new Rectangle(0, 0, 100, 50), OcrImageSizing.SelectionToPixels(
-            new RectangleF(-10, -10, 120, 70), new SizeF(100, 50), new Size(100, 50)));
-        Assert.Equal(Rectangle.Empty, OcrImageSizing.SelectionToPixels(new RectangleF(0, 0, 1, 1), SizeF.Empty, new Size(100, 50)));
-    }
-
     [Fact]
     public async Task SettingsWritesAreSerializedAndSnapshotsAreIsolated()
     {
@@ -148,7 +129,7 @@ public sealed class ReliabilityTests
     }
 
     private static DeleteNewlineMcpToolService CreateToolService(InMemoryRegexConfigurationRepository? repository = null) =>
-        new(repository ?? new(), new InMemoryMcpSettingsRepository(), new InMemoryMcpOcrConfigurationRepository());
+        new(repository ?? new(), new InMemoryMcpSettingsRepository());
 
     private sealed class TestTimeProvider : TimeProvider
     {

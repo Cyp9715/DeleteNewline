@@ -1,0 +1,38 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Delete Newline" Manufacturer="Cyp Soft" Version="$(var.Version)"
+           Language="1033" Scope="perUser" UpgradeCode="7EBFB8D4-2E4B-4E83-83F7-1EF1B5AA8C49"
+           InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer Delete Newline version is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="AppIcon" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="CypFolder" Name="CypSoft">
+          <Directory Id="INSTALLFOLDER" Name="DeleteNewline">
+            <Directory Id="SKILLFOLDER" Name="Skill" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Shortcut" Guid="5FC89419-E9C9-44ED-A4BD-241B71C55C93">
+        <Shortcut Id="StartMenu" Name="Delete Newline" Target="[#HostExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\CypSoft\DeleteNewline\Installer" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveVendor" Directory="CypFolder" On="uninstall" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Complete" Title="Delete Newline" Level="1">
+      <ComponentRef Id="Shortcut" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <!-- Run only as the installing user. Existing personal skills are left alone. -->
+    <CustomAction Id="InstallUserSkill" FileRef="HostExe" ExeCommand="--install-skill" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="RemoveLoginEntry" FileRef="HostExe" ExeCommand="--remove-login-entry" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="InstallUserSkill" After="InstallFiles" Condition="NOT Installed AND NOT REMOVE" />
+      <Custom Action="RemoveLoginEntry" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

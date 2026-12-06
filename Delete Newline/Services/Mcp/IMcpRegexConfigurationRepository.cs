@@ -6,6 +6,10 @@ public interface IMcpRegexConfigurationRepository
 {
     IReadOnlyList<RegexPageStructure> RegexConfigs { get; }
 
+    IReadOnlyList<RegexGroup> Groups { get; }
+
+    Task ReplaceCatalogAsync(IReadOnlyList<RegexGroup> groups, IReadOnlyList<RegexPageStructure> profiles, CancellationToken token);
+
     Task UpsertAsync(int? index, RegexPageStructure config, CancellationToken cancellationToken);
 
     Task ReplaceAllAsync(IReadOnlyList<RegexPageStructure> configs, CancellationToken cancellationToken);

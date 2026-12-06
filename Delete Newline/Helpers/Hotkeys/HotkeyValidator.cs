@@ -1,58 +1,10 @@
-using Delete_Newline.Contracts.Structures;
-using Delete_Newline.Helpers.Hotkeys;
-using Delete_Newline.Services;
-using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 
 namespace Delete_Newline.Helpers;
 
 public static class HotkeyValidator
 {
-    public static bool ValidateHotkey(KeyboardInputEventArgs args, 
-        HotkeyType hotkeyType,
-        InAppNotificationService inAppNotificationService)
-    {
-        // Check for forbidden hotkey combinations
-        if (IsShiftAlone(args.Modifiers))
-        {
-            inAppNotificationService.ShowInAppNotification(
-                titleKey: "Notification_InvalidHotkey_ShiftAlone_NotAllowed_Title",
-                messageKey: "Notification_InvalidHotkey_ShiftAlone_NotAllowed_Message",
-                severity: InfoBarSeverity.Warning
-            );
-        }
-
-        // Check for system hotkey
-        if (IsSystemHotkey(args.Modifiers, args.Key))
-        {
-            inAppNotificationService.ShowInAppNotification(
-                titleKey: "Notification_InvalidHotkey_Title",
-                messageKey: "Notification_InvalidHotkey_SystemKey_Message",
-                severity: InfoBarSeverity.Error
-            );
-            return false;
-        }
-
-        // Check if hotkey is already registered
-        if (HotkeyRegister.IsHotkeyRegistered((args.Modifiers, args.Key), hotkeyType))
-        {
-            inAppNotificationService.ShowInAppNotification(
-                titleKey: "Notification_InvalidHotkey_Title",
-                messageKey: "Notification_InvalidHotkey_AlreadyRegistered_Message",
-                severity: InfoBarSeverity.Error
-            );
-            return false;
-        }
-
-        return true;
-    }
-
-    private static bool IsShiftAlone(VirtualKeyModifiers modifiers)
-    {
-        return modifiers == VirtualKeyModifiers.Shift;
-    }
-
-    private static bool IsSystemHotkey(VirtualKeyModifiers modifiers, VirtualKey key)
+    public static bool IsSystemHotkey(VirtualKeyModifiers modifiers, VirtualKey key)
     {
         switch (modifiers)
         {
@@ -87,4 +39,3 @@ public static class HotkeyValidator
         return false;
     }
 }
-

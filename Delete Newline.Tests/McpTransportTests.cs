@@ -9,7 +9,7 @@ namespace Delete_Newline.Tests;
 public sealed class McpTransportTests : IAsyncLifetime
 {
     private readonly LocalMcpHttpServerService _server = new(new DeleteNewlineMcpToolService(
-        new InMemoryRegexConfigurationRepository(), new InMemoryMcpSettingsRepository(), new InMemoryMcpOcrConfigurationRepository()));
+        new InMemoryRegexConfigurationRepository(), new InMemoryMcpSettingsRepository()));
     private readonly HttpClient _client = new() { Timeout = TimeSpan.FromSeconds(5) };
     private int _port;
     private string Endpoint => $"http://127.0.0.1:{_port}/mcp";

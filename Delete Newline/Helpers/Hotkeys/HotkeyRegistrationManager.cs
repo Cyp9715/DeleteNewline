@@ -4,8 +4,7 @@ namespace Delete_Newline.Helpers.Hotkeys;
 
 public enum HotkeyType
 {
-    Regex,
-    Ocr
+    Regex
 }
 
 // All calls, including window activation, run on the UI thread. Configured shortcuts
@@ -35,6 +34,11 @@ internal sealed class HotkeyRegistrationManager(Func<Hotkey, bool> register, Act
 
     public bool Contains(Hotkey hotkey, HotkeyType? type = null) =>
         _configured.TryGetValue(hotkey, out HotkeyType owner) && (type == null || owner == type);
+
+    public bool IsUnavailable(Hotkey hotkey) =>
+        !(_windowActive && _recorder != null) && Contains(hotkey) && !_active.Contains(hotkey);
+
+    public bool HasUnavailable => !(_windowActive && _recorder != null) && _active.Count < _configured.Count;
 
     public Hotkey? GetHotkey(HotkeyType type) =>
         _configured.Where(entry => entry.Value == type).Select(entry => (Hotkey?)entry.Key).FirstOrDefault();

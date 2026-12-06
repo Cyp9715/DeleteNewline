@@ -4,11 +4,13 @@ using Delete_Newline.Core.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Diagnostics;
+using Delete_Newline.Contracts.Structures;
 
 namespace Delete_Newline.Services;
 
 public sealed class SettingsFileService
 {
+    private static readonly PublicPropertiesOnlyContractResolver Resolver = new();
     private readonly IFileService _fileService;
     private IDictionary<string, JToken> _settings;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -38,11 +40,13 @@ public sealed class SettingsFileService
 
         try
         {
-            _settings = string.IsNullOrWhiteSpace(jsonContent) ? new Dictionary<string, JToken>() : JsonConvert.DeserializeObject<Dictionary<string, JToken>>(jsonContent) ?? new Dictionary<string, JToken>();
+            _settings = string.IsNullOrWhiteSpace(jsonContent) ? new Dictionary<string, JToken>() : JsonConvert.DeserializeObject<Dictionary<string, JToken>>(jsonContent,
+                new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })
+                ?? throw new JsonException("Expected a settings object.");
         }
-        catch // json is wrong format 
+        catch (JsonException ex)
         {
-            _settings = new Dictionary<string, JToken>();
+            throw new InvalidDataException("Cannot read Settings.json. The file was left untouched.", ex);
         }
     }
 
@@ -71,7 +75,7 @@ public sealed class SettingsFileService
         {
             var settings = new JsonSerializerSettings
             {
-                ContractResolver = new PublicPropertiesOnlyContractResolver()
+                ContractResolver = Resolver
             };
             return token.ToObject<T?>(JsonSerializer.Create(settings));
         }
@@ -85,7 +89,7 @@ public sealed class SettingsFileService
 
         var settings = new JsonSerializerSettings
         {
-            ContractResolver = new PublicPropertiesOnlyContractResolver(),
+            ContractResolver = Resolver,
             Formatting = Formatting.Indented
         };
 
@@ -94,13 +98,37 @@ public sealed class SettingsFileService
         await _writeLock.WaitAsync();
         try
         {
-            var next = new Dictionary<string, JToken>(GetAllSettingsSnapshot()) { [key] = snapshot };
+            var next = CopyForWrite();
+            next[key] = snapshot;
             await PersistSettingsAsync(next).ConfigureAwait(false);
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    public async Task SaveCatalogAsync(IReadOnlyList<RegexGroup> groups, IReadOnlyList<RegexPageStructure> profiles)
+    {
+        var serializer = JsonSerializer.Create(new JsonSerializerSettings { ContractResolver = Resolver });
+        var groupJson = JToken.FromObject(groups, serializer);
+        var profileJson = JToken.FromObject(profiles, serializer);
+        await _writeLock.WaitAsync();
+        try
+        {
+            var next = CopyForWrite();
+            next["RegexGroups"] = groupJson;
+            next["RegexCollection"] = profileJson;
+            await PersistSettingsAsync(next).ConfigureAwait(false);
+        }
+        finally { _writeLock.Release(); }
+    }
+
+    // Published tokens are immutable inside this service. Keep unchanged
+    // entries shared across writes, and clone only when handing them out.
+    private Dictionary<string, JToken> CopyForWrite()
+    {
+        lock (_settingsLock) return new Dictionary<string, JToken>(_settings);
     }
 
     public IReadOnlyDictionary<string, JToken> GetAllSettingsSnapshot()
