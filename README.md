@@ -1,4 +1,4 @@
-# Delete Newline
+# Delete Neline
 
 We're rebuilding Delete Newline with GPUI.
 
