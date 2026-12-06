@@ -3,8 +3,12 @@ use crate::model::{self, CardDrag, DropAction, Tile};
 
 const TILE_WIDTH: f32 = 320.;
 const GAP: f32 = 8.;
+const GRID_INSET: f32 = 18.;
 
 impl Editor {
+    // GPUI adds the Windows frame outside this two-column client area.
+    pub(crate) const MIN_GRID_WIDTH: f32 = 2. * TILE_WIDTH + GAP + 2. * GRID_INSET;
+
     pub(super) fn active_group(&self) -> Option<&Group> {
         let id = self.current_group.as_ref()?;
         self.groups.iter().find(|g| g.id == *id)
@@ -407,8 +411,8 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(18.))
-                    .when(self.current_group.is_none(), |x| x.pt(px(18.)))
+                    .px(px(GRID_INSET))
+                    .when(self.current_group.is_none(), |x| x.pt(px(GRID_INSET)))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
                             s.selection = Selection::default();
@@ -445,15 +449,18 @@ impl Editor {
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
-                    small("settings", "\u{e713}", c)
+                    row()
+                        .id("settings")
                         .absolute()
                         .left(px(18.))
                         .bottom(px(18.))
                         .occlude()
                         .size(px(40.))
-                        .bg(c.panel)
-                        .border_1()
-                        .border_color(c.border)
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(c.muted)
+                        .hover(move |x| x.text_color(c.accent))
+                        .child(icon("\u{e713}"))
                         .tooltip(move |w, cx| Tooltip::new(settings_tip).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
                 )

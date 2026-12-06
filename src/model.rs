@@ -538,6 +538,7 @@ mod tests {
 
     #[test]
     fn narrow_mcp_card_keeps_controls_on_the_title_row() {
+        assert!(stack_mcp_controls(crate::Editor::MIN_GRID_WIDTH));
         assert!(stack_mcp_controls(720.));
         assert!(stack_mcp_controls(769.));
         assert!(!stack_mcp_controls(770.));
