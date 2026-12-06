@@ -63,7 +63,10 @@ impl Pattern {
     }
     pub fn slot(&self, key: &str) -> Result<Option<usize>> {
         if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
-            let n = key.parse::<i32>().context("Invalid group number")? as usize;
+            let n = key.parse::<i32>().context(crate::messages::Text(
+                "Invalid capture group number.",
+                "치환 값의 캡처 그룹 번호가 올바르지 않습니다.",
+            ))? as usize;
             Ok((n < self.slots.len()).then_some(n))
         } else {
             Ok(self.names.get(key).copied())

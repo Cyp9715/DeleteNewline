@@ -18,11 +18,9 @@ fn grid_button(id: &'static str, path: &'static str, size: f32, c: Palette) -> S
         .justify_center()
         .cursor_pointer()
         .bg(c.panel)
-        .border_1()
-        .border_color(c.accent.opacity(0.28))
         .shadow_sm()
-        .hover(move |x| x.bg(c.tint).border_color(c.accent.opacity(0.55)))
-        .active(move |x| x.bg(c.hover).border_color(c.accent))
+        .hover(move |x| x.bg(c.tint))
+        .active(move |x| x.bg(c.hover))
         .child(svg().path(path).size(px(size)).text_color(c.accent))
 }
 
@@ -53,7 +51,14 @@ impl Editor {
         };
         // These are drafts. Cancelling the dialog leaves the live form untouched.
         let name = field(name, "", false, w, cx);
-        let description = field(description, self.l("Optional", "선택 사항"), false, w, cx);
+        let placeholder = self.l("Optional", "선택 사항");
+        let description = cx.new(|cx| {
+            InputState::new(w, cx)
+                .auto_grow(3, 6)
+                .soft_wrap(true)
+                .placeholder(placeholder)
+                .default_value(description.clone())
+        });
         name.update(cx, |s, cx| s.focus(w, cx));
         let group_id = match &target {
             CardId::Profile(id) => self
@@ -347,13 +352,13 @@ impl Editor {
                         ),
                 )
             })
-            .tooltip({
+            .when(!cx.has_active_drag(), |x| {
                 let title = SharedString::from(if p.description.trim().is_empty() {
                     p.regex_name.clone()
                 } else {
                     format!("{}\n{}", p.regex_name, p.description)
                 });
-                move |w, cx| Tooltip::new(title.clone()).build(w, cx)
+                x.tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
             })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
@@ -473,10 +478,13 @@ impl Editor {
                     )
                     .child(label(caption, c.muted).text_size(px(12.)).truncate()),
             )
-            .when(!g.description.trim().is_empty(), |x| {
-                let description = SharedString::from(g.description.clone());
-                x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
-            })
+            .when(
+                !cx.has_active_drag() && !g.description.trim().is_empty(),
+                |x| {
+                    let description = SharedString::from(g.description.clone());
+                    x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                },
+            )
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 let m = e.modifiers();
@@ -521,21 +529,9 @@ impl Editor {
         for (index, item) in items.into_iter().enumerate() {
             let id = item.id();
             let drag = CardDrag::new(id.clone(), index, &selection);
-            let count = drag.cards().len();
-            let (card, name) = match item {
-                Tile::Single(p) => (self.single_tile(p, c, cx), &p.regex_name),
-                Tile::Folder(g, members) => (self.folder_tile(g, &members, c, cx), &g.name),
-            };
-            let caption = if count == 1 {
-                if name.is_empty() {
-                    self.l("Untitled", "이름 없음").to_owned()
-                } else {
-                    name.clone()
-                }
-            } else if self.settings.ko {
-                format!("{count}개 항목")
-            } else {
-                format!("{count} items")
+            let card = match item {
+                Tile::Single(p) => self.single_tile(p, c, cx),
+                Tile::Folder(g, members) => self.folder_tile(g, &members, c, cx),
             };
             let scroll = self.grid_scroll.clone();
             let editor = cx.entity().downgrade();
@@ -556,7 +552,7 @@ impl Editor {
                         s.dragging = Some(DragOrigin::Cards(drag.clone()));
                         cx.notify();
                     });
-                    cx.new(|_| DragLabel::new(caption.clone(), Some(scroll.clone())))
+                    cx.new(|_| DragScroll::new(scroll.clone()))
                 });
             // The hit area is a sibling so the tile's content mask cannot
             // crop the drop indicator at the inside edge of its border.
@@ -723,16 +719,12 @@ impl Editor {
                 ..
             } => {
                 let group = matches!(target, CardId::Group(_));
-                let caption = if group {
-                    self.l("Edit group", "그룹 편집")
-                } else {
-                    self.l("Edit regex", "정규식 편집")
-                };
                 let name_label = if group {
                     self.l("Group name", "그룹 이름")
                 } else {
                     self.l("Regex name", "정규식 이름")
                 };
+                let field_label = |text: &'static str| label(text, c.ink).text_right();
                 let current = self
                     .groups
                     .iter()
@@ -742,24 +734,23 @@ impl Editor {
                     surface
                         .w(px(420.))
                         .p(px(20.))
-                        .child(title(caption))
                         .child(
                             col()
                                 .gap_1()
-                                .child(label(name_label, c.ink))
-                                .child(Input::new(name)),
+                                .child(field_label(name_label))
+                                .child(text_field(name, false, cx, |x| x)),
                         )
                         .child(
                             col()
                                 .gap_1()
-                                .child(label(self.l("Description", "설명"), c.ink))
-                                .child(Input::new(description)),
+                                .child(field_label(self.l("Description", "설명")))
+                                .child(text_field(description, false, cx, |x| x)),
                         )
                         .when(!group, |x| {
                             x.child(
                                 col()
                                     .gap_1()
-                                    .child(label(self.l("Group", "그룹"), c.ink))
+                                    .child(field_label(self.l("Group", "그룹")))
                                     .child(
                                         button("assign", c)
                                             .justify_start()

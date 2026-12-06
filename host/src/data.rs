@@ -1,4 +1,5 @@
 use crate::grid::Card;
+use crate::messages::{self, Formatted, Text};
 use crate::{engine::Rule, keys::Key};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -246,32 +247,38 @@ impl Settings {
         p
     }
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.port != 0, "McpPort must be between 1 and 65535.");
+        ensure!(self.port != 0, messages::PORT);
         ensure!(
             matches!(self.theme.as_str(), "Default" | "Light" | "Dark"),
-            "Invalid theme"
+            Text("Invalid theme.", "올바르지 않은 테마입니다.")
         );
         ensure!(
             matches!(self.language.as_str(), "en-US" | "ko-KR"),
-            "Unsupported language"
+            Text("Unsupported language.", "지원하지 않는 언어입니다.")
         );
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         for g in &self.groups {
             ensure!(
                 !g.id.is_nil() && ids.insert(g.id),
-                "Invalid or duplicate group ID"
+                Text(
+                    "Invalid or duplicate group ID.",
+                    "그룹 ID가 올바르지 않거나 중복되었습니다."
+                )
             );
             ensure!(
                 !g.name.trim().is_empty() && names.insert(g.name.trim().to_lowercase()),
-                "Choose a unique group name."
+                messages::GROUP_NAME
             );
         }
         ensure!(
             self.profiles
                 .iter()
                 .all(|p| p.group_id.is_none_or(|g| ids.contains(&g))),
-            "Unknown profile group"
+            Text(
+                "Unknown profile group.",
+                "프로필이 속한 그룹을 찾을 수 없습니다."
+            )
         );
         Ok(())
     }
@@ -279,7 +286,7 @@ impl Settings {
         self.profiles
             .iter()
             .position(|p| p.id == id)
-            .context("Profile changed in another client. Reload before editing.")
+            .context(messages::PROFILE)
     }
     pub fn name(&self, id: Option<Uuid>) -> Option<&str> {
         self.groups
@@ -288,10 +295,10 @@ impl Settings {
             .map(|g| g.name.as_str())
     }
     pub fn group(&self, id: Uuid) -> Result<usize> {
-        self.groups
-            .iter()
-            .position(|g| g.id == id)
-            .context("Unknown groupId.")
+        self.groups.iter().position(|g| g.id == id).context(Text(
+            "Unknown groupId.",
+            "해당 그룹을 찾을 수 없습니다. 그룹 목록을 확인하세요.",
+        ))
     }
     pub fn upsert_group(
         &mut self,
@@ -306,7 +313,7 @@ impl Settings {
                     .groups
                     .iter()
                     .any(|g| Some(g.id) != id && same(&g.name, name)),
-            "Choose a non-empty, unique group name."
+            messages::GROUP_NAME
         );
         if let Some(id) = id {
             let i = self.group(id)?;
@@ -333,7 +340,7 @@ impl Settings {
         }
         ensure!(
             !indices.is_empty() && indices.iter().all(|&i| i < self.profiles.len()),
-            "Invalid profile indices"
+            messages::SELECTION
         );
         if id.is_some() && indices.iter().any(|&i| self.profiles[i].group_id.is_none()) {
             let removed: HashSet<_> = indices
@@ -389,7 +396,10 @@ impl Settings {
                 && indices
                     .iter()
                     .all(|&i| self.profiles.get(i).is_some_and(|p| p.group_id.is_none())),
-            "Select different ungrouped profiles"
+            Text(
+                "Select different ungrouped profiles.",
+                "그룹에 속하지 않은 서로 다른 프로필을 선택하세요."
+            )
         );
         let prefix = self.l("Group", "그룹");
         let names: HashSet<_> = self.groups.iter().map(|g| g.name.to_lowercase()).collect();
@@ -435,12 +445,7 @@ impl Settings {
             self.group(g)?;
         }
         let prior = if let Some(i) = index {
-            Some(
-                self.profiles
-                    .get(i)
-                    .context("Invalid profile index")?
-                    .hotkey,
-            )
+            Some(self.profiles.get(i).context(messages::PROFILE)?.hotkey)
         } else {
             None
         };
@@ -448,7 +453,7 @@ impl Settings {
         if changed {
             ensure!(
                 p.hotkey.allowed(),
-                self.l(
+                Text(
                     "Choose a modifier and a non-reserved shortcut.",
                     "시스템에서 사용하는 단축키입니다. 다른 조합을 선택하세요."
                 )
@@ -466,9 +471,13 @@ impl Settings {
                     &owner.regex_name
                 };
                 if self.ko() {
-                    anyhow::bail!("‘{name}’에서 {shortcut} 단축키를 이미 사용하고 있습니다.");
+                    anyhow::bail!(Formatted(format!(
+                        "‘{name}’에서 {shortcut} 단축키를 이미 사용하고 있습니다."
+                    )));
                 }
-                anyhow::bail!("{shortcut} is already assigned to “{name}”.");
+                anyhow::bail!(Formatted(format!(
+                    "{shortcut} is already assigned to “{name}”."
+                )));
             }
         }
         let strict = changed.then_some(p.hotkey);
@@ -485,18 +494,17 @@ impl Settings {
         Ok(strict)
     }
     pub fn load(path: &Path, initialize: bool) -> Result<(Self, bool)> {
-        if !path.try_exists()? {
+        if !path.try_exists().context(messages::LOAD)? {
             let mut s = Self::default();
             if initialize {
                 s.profiles.push(Arc::new(s.starter()));
             }
             return Ok((s, initialize));
         }
-        let bytes = fs::read(path)?;
+        let bytes = fs::read(path).context(messages::LOAD)?;
         let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
-        let keys =
-            setting_keys(raw).context("Cannot read Settings.json. The file was left untouched.")?;
-        let mut s: Self = serde_json::from_slice(raw)?;
+        let keys = setting_keys(raw).context(messages::LOAD)?;
+        let mut s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
         let missing = !keys.contains("RegexCollection");
         if initialize && missing {
             s.profiles.push(Arc::new(s.starter()));
@@ -527,7 +535,13 @@ impl Settings {
         let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
         setting_keys(raw)?;
         let v: Value = serde_json::from_slice(raw)?;
-        ensure!(v.is_object(), "Expected a settings object");
+        ensure!(
+            v.is_object(),
+            Text(
+                "Expected a settings object.",
+                "설정 파일의 최상위 항목은 JSON 객체여야 합니다."
+            )
+        );
         let mut next = self.clone();
         if v.get("RegexCollection").is_some() {
             next.profiles = serde_json::from_value(v["RegexCollection"].clone())?;
@@ -549,33 +563,47 @@ impl Settings {
         ] {
             if let Some(value) = v.get(key) {
                 if key == "McpPort" {
-                    next.port = serde_json::from_value(value.clone())?;
+                    next.port = serde_json::from_value(value.clone()).context(messages::PORT)?;
                 } else {
                     next.setting(key, value)?;
                 }
                 any = true;
             }
         }
-        ensure!(any, "No supported settings in this file");
+        ensure!(
+            any,
+            Text(
+                "No supported settings in this file.",
+                "이 파일에는 가져올 수 있는 설정이 없습니다."
+            )
+        );
         next.validate()?;
         Ok(next)
     }
     pub fn setting(&mut self, key: &str, value: &Value) -> Result<Value> {
-        let boolean = || value.as_bool().context("Expected a boolean");
+        let boolean = || {
+            value.as_bool().context(Text(
+                "Expected a boolean.",
+                "설정 값은 true 또는 false여야 합니다.",
+            ))
+        };
         let text = || {
             value
                 .as_str()
-                .context("Expected text")
+                .context(Text("Expected text.", "설정 값은 문자열이어야 합니다."))
                 .map(str::to_lowercase)
         };
         match key.to_ascii_lowercase().as_str() {
             "mcpenabled" => self.mcp = boolean()?,
             "mcpport" | "port" => {
-                let n: u16 = serde_json::from_value(value.clone())?;
-                ensure!(n > 0, "Port must be between 1 and 65535");
+                let n: u16 = serde_json::from_value(value.clone()).context(messages::PORT)?;
+                ensure!(n > 0, messages::PORT);
                 ensure!(
                     !self.mcp || self.port == n,
-                    "Turn MCP off before changing its port."
+                    Text(
+                        "Turn MCP off before changing its port.",
+                        "포트를 변경하려면 먼저 MCP 서버를 끄세요."
+                    )
                 );
                 self.port = n;
             }
@@ -588,7 +616,7 @@ impl Settings {
                     "dark" => "Dark",
                     "light" => "Light",
                     "default" => "Default",
-                    _ => bail!("Invalid theme"),
+                    _ => bail!(Text("Invalid theme.", "올바르지 않은 테마입니다.")),
                 }
                 .into();
                 return Ok(json!(self.theme));
@@ -597,7 +625,7 @@ impl Settings {
                 self.language = match text()?.as_str() {
                     "ko-kr" | "한국어" => "ko-KR",
                     "en-us" | "english" => "en-US",
-                    _ => bail!("Invalid language"),
+                    _ => bail!(Text("Invalid language.", "언어 설정이 올바르지 않습니다.")),
                 }
                 .into();
                 return Ok(json!(self.language));

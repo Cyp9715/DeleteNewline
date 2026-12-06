@@ -11,6 +11,7 @@ mod grid;
 mod keys;
 mod latest;
 mod mcp;
+mod messages;
 mod os;
 mod pattern;
 mod toast;
@@ -53,8 +54,32 @@ fn start() -> Result<i32> {
     Ok(0)
 }
 
+// A startup failure can occur before a Host exists. Read only the locale
+// on this error path, without initializing or repairing the settings file.
+fn startup_is_korean() -> bool {
+    #[derive(serde::Deserialize)]
+    struct Language {
+        #[serde(rename = "Localization")]
+        tag: String,
+    }
+    let saved = os::directory()
+        .ok()
+        .and_then(|dir| std::fs::read(dir.join("Settings.json")).ok())
+        .and_then(|raw| {
+            serde_json::from_slice::<Language>(raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw))
+                .ok()
+        });
+    match saved.as_ref().map(|lang| lang.tag.as_str()) {
+        Some("ko-KR") => true,
+        Some("en-US") => false,
+        _ => os::language() == "ko-KR",
+    }
+}
+
 fn main() -> ExitCode {
-    let gui = env::args_os().skip(1).all(|a| a == "--show");
+    let gui = env::args_os()
+        .skip(1)
+        .all(|a| a == "--show" || a == "--startup");
     unsafe {
         let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
         let result = start();
@@ -65,7 +90,11 @@ fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(error) => {
                 if gui {
-                    toast::startup_error(&format!("{error:#}"));
+                    toast::startup_error(&messages::display(
+                        &error,
+                        startup_is_korean(),
+                        messages::STARTUP,
+                    ));
                 } else {
                     eprintln!("{error:#}")
                 }

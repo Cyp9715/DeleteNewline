@@ -68,6 +68,51 @@ fn scale(dpi: u32, n: i32) -> i32 {
     (n * dpi as i32 + 48) / 96
 }
 
+fn toast_font(dpi: u32, font_size: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -scale(dpi, font_size),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            CLEARTYPE_QUALITY.into(),
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+// Measure once at the target DPI. Longer localized warnings can wrap
+// without making short hotkey confirmations any taller.
+fn toast_height(dc: HDC, dpi: u32, width: i32, detail: &str) -> i32 {
+    let text: Vec<_> = detail.encode_utf16().take(1024).collect();
+    let mut bounds = RECT {
+        right: width - scale(dpi, 29) - scale(dpi, 52),
+        ..Default::default()
+    };
+    unsafe {
+        let font = toast_font(dpi, 13, 400);
+        let old = SelectObject(dc, font);
+        DrawTextW(
+            dc,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut bounds,
+            DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+    (scale(dpi, 46) + bounds.bottom).clamp(scale(dpi, 68), scale(dpi, 134))
+}
+
 impl Toast {
     fn px(&self, n: i32) -> i32 {
         scale(self.dpi, n)
@@ -132,37 +177,33 @@ impl Toast {
                     if self.dark { 0xd0d0d0 } else { 0x716157 },
                 ),
             ] {
-                let font = CreateFontW(
-                    -self.px(font_size),
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET.into(),
-                    0,
-                    0,
-                    CLEARTYPE_QUALITY.into(),
-                    0,
-                    w!("Segoe UI"),
-                );
+                let font = toast_font(self.dpi, font_size, weight);
                 let previous = SelectObject(dc, font);
                 SetTextColor(dc, ink);
                 let text: Vec<_> = value.encode_utf16().take(1024).collect();
+                let wrap = top == 33 && self.height > self.px(68);
                 let mut line = RECT {
                     left: self.px(29),
                     top: self.px(top),
                     right: self.width - self.px(52),
-                    bottom: self.px(top + 22),
+                    bottom: if wrap {
+                        self.height - self.px(10)
+                    } else {
+                        self.px(top + 22)
+                    },
                 };
                 DrawTextW(
                     dc,
                     text.as_ptr(),
                     text.len() as i32,
                     &mut line,
-                    DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                    DT_NOPREFIX
+                        | DT_END_ELLIPSIS
+                        | if wrap {
+                            DT_WORDBREAK
+                        } else {
+                            DT_SINGLELINE | DT_VCENTER
+                        },
                 );
                 SelectObject(dc, previous);
                 DeleteObject(font);
@@ -347,9 +388,9 @@ pub fn show(title: &str, info: &str, theme: &str) {
         }
         let dpi = GetDpiForWindow(hwnd).max(96);
         let width = scale(dpi, 396);
-        let height = scale(dpi, 68);
         let margin = scale(dpi, 16);
         let screen = GetDC(hwnd);
+        let height = toast_height(screen, dpi, width, info);
         let dc = CreateCompatibleDC(screen);
         let bitmap = CreateCompatibleBitmap(screen, width, height);
         ReleaseDC(hwnd, screen);

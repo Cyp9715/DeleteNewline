@@ -74,6 +74,8 @@ pub enum Response {
     Info {
         message: String,
     },
+    #[serde(skip)]
+    Invalid,
     Shutdown,
     Closed,
     Activate,
@@ -99,10 +101,7 @@ pub fn connect() -> (Sender, async_channel::Receiver<Response>) {
     });
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            let response = serde_json::from_str(&line).unwrap_or_else(|e| Response::Error {
-                seq: None,
-                message: format!("Invalid host response ({e})"),
-            });
+            let response = serde_json::from_str(&line).unwrap_or(Response::Invalid);
             if events.send_blocking(response).is_err() {
                 break;
             }

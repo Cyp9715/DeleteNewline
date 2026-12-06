@@ -81,7 +81,7 @@ impl Settings {
 
     pub fn arrange(&mut self, request: Move) -> Result<()> {
         let moving: HashSet<_> = request.cards.iter().copied().collect();
-        let changed = self.l(
+        let changed = crate::messages::Text(
             "The cards changed. Drag again.",
             "카드가 변경되었습니다. 다시 끌어 놓으세요.",
         );

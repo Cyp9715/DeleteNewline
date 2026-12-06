@@ -1,5 +1,8 @@
 //! The editor, clipboard, offline command and MCP all enter through transform().
-use crate::pattern::Pattern;
+use crate::{
+    messages::{self, RuleNumber, Text},
+    pattern::Pattern,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -77,37 +80,58 @@ fn unescape(s: &str) -> Result<std::borrow::Cow<'_, str>> {
             'c' => {
                 let v = chars
                     .next()
-                    .context("Missing control character")?
+                    .context(Text(
+                        "Missing control character.",
+                        "치환 값의 제어 문자가 빠졌습니다.",
+                    ))?
                     .to_ascii_uppercase();
-                ensure!(('@'..='_').contains(&v), "Invalid control escape");
+                ensure!(
+                    ('@'..='_').contains(&v),
+                    Text(
+                        "Invalid control escape.",
+                        "치환 값의 제어 문자 이스케이프가 올바르지 않습니다."
+                    )
+                );
                 (v as u8 - 64) as char
             }
             'x' | 'u' => {
                 let mut n = 0;
                 for _ in 0..if code == 'x' { 2 } else { 4 } {
                     n = n * 16
-                        + chars
-                            .next()
-                            .and_then(|v| v.to_digit(16))
-                            .context("Invalid hexadecimal escape")?;
+                        + chars.next().and_then(|v| v.to_digit(16)).context(Text(
+                            "Invalid hexadecimal escape.",
+                            "치환 값의 16진수 이스케이프가 올바르지 않습니다.",
+                        ))?;
                 }
                 if (0xd800..=0xdbff).contains(&n) {
                     ensure!(
                         chars.next() == Some('\\') && chars.next() == Some('u'),
-                        "Unpaired UTF-16 surrogate"
+                        Text(
+                            "Unpaired UTF-16 surrogate.",
+                            "치환 값의 UTF-16 서로게이트 쌍이 불완전합니다."
+                        )
                     );
                     let mut low = 0;
                     for _ in 0..4 {
                         low = low * 16
-                            + chars
-                                .next()
-                                .and_then(|v| v.to_digit(16))
-                                .context("Invalid low surrogate")?;
+                            + chars.next().and_then(|v| v.to_digit(16)).context(Text(
+                                "Invalid low surrogate.",
+                                "치환 값의 UTF-16 하위 서로게이트가 올바르지 않습니다.",
+                            ))?;
                     }
-                    ensure!((0xdc00..=0xdfff).contains(&low), "Invalid low surrogate");
+                    ensure!(
+                        (0xdc00..=0xdfff).contains(&low),
+                        Text(
+                            "Invalid low surrogate.",
+                            "치환 값의 UTF-16 하위 서로게이트가 올바르지 않습니다."
+                        )
+                    );
                     n = 0x10000 + (n - 0xd800) * 1024 + low - 0xdc00;
                 }
-                char::from_u32(n).context("Invalid Unicode escape")?
+                char::from_u32(n).context(Text(
+                    "Invalid Unicode escape.",
+                    "치환 값의 유니코드 이스케이프가 올바르지 않습니다.",
+                ))?
             }
             '0'..='7' => {
                 let mut n = code.to_digit(8).unwrap();
@@ -121,7 +145,7 @@ fn unescape(s: &str) -> Result<std::borrow::Cow<'_, str>> {
                 }
                 (n as u8) as char
             }
-            c if c.is_alphanumeric() || c == '_' => bail!("Unrecognized replacement escape \\{c}"),
+            c if c.is_alphanumeric() || c == '_' => bail!(messages::BadEscape(c)),
             c => c,
         };
         out.push(value);
@@ -195,7 +219,7 @@ fn parts<'a>(compiled: &Pattern, replacement: &'a str) -> Result<Vec<Part<'a>>> 
 fn append(out: &mut String, text: &str) -> Result<()> {
     ensure!(
         text.len() <= MAX_RESULT.saturating_sub(out.len()),
-        "Transformation result exceeds 64 MiB"
+        messages::TOO_LARGE
     );
     out.push_str(text);
     Ok(())
@@ -214,89 +238,88 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
 }
 pub fn transform(mut text: String, rules: &[Rule]) -> Result<String> {
     let started = Instant::now();
-    for rule in rules {
+    for (i, rule) in rules.iter().enumerate() {
         if rule.pattern.is_empty() {
             continue;
         }
-        // The built-in profile needs no regex VM, scratch captures or
-        // second buffer. Each CR/LF run contracts to one ASCII space.
-        if rule.pattern == r"[\r\n]+" && matches!(rule.replacement.as_str(), "" | " ") {
-            let before = Instant::now();
-            let mut bytes = text.into_bytes();
-            let mut inside = false;
-            let mut matched = false;
-            bytes.retain_mut(|b| {
-                if matches!(*b, b'\r' | b'\n') {
-                    let first = !inside;
-                    matched = true;
-                    inside = true;
-                    *b = b' ';
-                    first && !rule.replacement.is_empty()
-                } else {
-                    inside = false;
-                    true
-                }
-            });
-            ensure!(
-                !matched || bytes.len() <= MAX_RESULT,
-                "Transformation result exceeds 64 MiB"
-            );
-            // Only single-byte ASCII code points were replaced or removed.
-            text = unsafe { String::from_utf8_unchecked(bytes) };
-            ensure!(
-                before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
-                "Regular expression timed out"
-            );
-            continue;
-        }
-        let compiled = compile(&rule.pattern)?;
-        let replacement = unescape(&rule.replacement)?;
-        let parts = parts(&compiled, &replacement)?;
-        let mut out = String::new();
-        let (mut pos, mut last) = (0, 0);
-        let mut found = false;
-        loop {
-            let before = Instant::now();
-            let caps = compiled.re.captures_from_pos(text.as_str(), pos)?;
-            ensure!(
-                before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
-                "Regular expression timed out"
-            );
-            let Some(caps) = caps else { break };
-            let m = caps.get(0).context("Missing complete match")?;
-            if !found {
-                out.reserve(text.len().min(1024 * 1024));
-                found = true;
-            }
-            append(&mut out, &text[last..m.start()])?;
-            for p in &parts {
-                let add = match *p {
-                    Part::Text(t) => t,
-                    Part::Slot(n) => compiled.capture(&caps, n),
-                    Part::Before => &text[..m.start()],
-                    Part::After => &text[m.end()..],
-                    Part::Whole => &text,
-                };
-                append(&mut out, add)?;
-            }
-            last = m.end();
-            pos = last;
-            if m.start() == last {
-                let Some(next) = text[pos..].chars().next() else {
-                    break;
-                };
-                pos += next.len_utf8();
-            }
-        }
-        if found {
-            append(&mut out, &text[last..])?;
-            text = out;
-        }
-        ensure!(
-            started.elapsed() <= CHAIN_BUDGET,
-            "Regular expression chain timed out"
-        );
+        text = apply_rule(text, rule, started).with_context(|| RuleNumber(i + 1))?;
     }
+    Ok(text)
+}
+
+fn apply_rule(mut text: String, rule: &Rule, started: Instant) -> Result<String> {
+    // The built-in profile needs no regex VM, scratch captures or
+    // second buffer. Each CR/LF run contracts to one ASCII space.
+    if rule.pattern == r"[\r\n]+" && matches!(rule.replacement.as_str(), "" | " ") {
+        let before = Instant::now();
+        let mut bytes = text.into_bytes();
+        let mut inside = false;
+        let mut matched = false;
+        bytes.retain_mut(|b| {
+            if matches!(*b, b'\r' | b'\n') {
+                let first = !inside;
+                matched = true;
+                inside = true;
+                *b = b' ';
+                first && !rule.replacement.is_empty()
+            } else {
+                inside = false;
+                true
+            }
+        });
+        ensure!(!matched || bytes.len() <= MAX_RESULT, messages::TOO_LARGE);
+        // Only single-byte ASCII code points were replaced or removed.
+        text = unsafe { String::from_utf8_unchecked(bytes) };
+        ensure!(
+            before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
+            messages::TIMEOUT
+        );
+        return Ok(text);
+    }
+    let compiled = compile(&rule.pattern)?;
+    let replacement = unescape(&rule.replacement)?;
+    let parts = parts(&compiled, &replacement)?;
+    let mut out = String::new();
+    let (mut pos, mut last) = (0, 0);
+    let mut found = false;
+    loop {
+        let before = Instant::now();
+        let caps = compiled.re.captures_from_pos(text.as_str(), pos)?;
+        ensure!(
+            before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
+            messages::TIMEOUT
+        );
+        let Some(caps) = caps else { break };
+        let m = caps.get(0).context(messages::PREVIEW)?;
+        if !found {
+            out.reserve(text.len().min(1024 * 1024));
+            found = true;
+        }
+        append(&mut out, &text[last..m.start()])?;
+        for p in &parts {
+            let add = match *p {
+                Part::Text(t) => t,
+                Part::Slot(n) => compiled.capture(&caps, n),
+                Part::Before => &text[..m.start()],
+                Part::After => &text[m.end()..],
+                Part::Whole => &text,
+            };
+            append(&mut out, add)?;
+        }
+        last = m.end();
+        pos = last;
+        if m.start() == last {
+            let Some(next) = text[pos..].chars().next() else {
+                break;
+            };
+            pos += next.len_utf8();
+        }
+    }
+    if found {
+        append(&mut out, &text[last..])?;
+        text = out;
+    }
+    ensure!(started.elapsed() <= CHAIN_BUDGET, messages::TIMEOUT);
     Ok(text)
 }
 

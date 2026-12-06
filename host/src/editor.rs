@@ -7,6 +7,7 @@ use crate::{
     grid::Card,
     keys::Key,
     latest::Latest,
+    messages::{self, Text},
     os,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +29,7 @@ use windows_sys::Win32::{
     System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
-type Preview = (u64, Arc<Profile>);
+type Preview = (u64, Arc<Profile>, bool);
 pub struct Editor {
     pid: u32,
     out: Sender<Value>,
@@ -89,14 +90,14 @@ impl Editor {
         }
         self.send(json!({"kind":"activate"}));
     }
-    pub fn preview(&self, seq: u64, profile: Arc<Profile>) -> Result<()> {
+    pub fn preview(&self, seq: u64, profile: Arc<Profile>, ko: bool) -> Result<()> {
         let out = self.out.clone();
         self.previews
-            .submit((seq, profile), move |(seq, profile)| {
+            .submit((seq, profile, ko), move |(seq, profile, ko)| {
                 let id = profile.id;
                 let response = match engine::transform(profile.sample(), profile.rules()) {
                     Ok(text) => json!({"kind":"preview","id":id,"seq":seq,"output":text}),
-                    Err(e) => json!({"kind":"preview","id":id,"seq":seq,"error":format!("{e:#}")}),
+                    Err(e) => json!({"kind":"preview","id":id,"seq":seq,"error":messages::display(&e,ko,messages::PREVIEW)}),
                 };
                 let _ = out.send(response);
             })?;
@@ -132,7 +133,7 @@ fn indices(s: &Settings, a: &Value) -> Result<Vec<usize>> {
     let ids: Vec<u64> = serde_json::from_value(a["ids"].clone())?;
     ensure!(
         !ids.is_empty() && ids.iter().collect::<HashSet<_>>().len() == ids.len(),
-        "Invalid selection."
+        messages::SELECTION
     );
     let lookup = s
         .profiles
@@ -141,12 +142,7 @@ fn indices(s: &Settings, a: &Value) -> Result<Vec<usize>> {
         .map(|(i, p)| (p.id, i))
         .collect::<std::collections::HashMap<_, _>>();
     ids.iter()
-        .map(|id| {
-            lookup
-                .get(id)
-                .copied()
-                .context("The selected profiles have changed.")
-        })
+        .map(|id| lookup.get(id).copied().context(messages::SELECTION))
         .collect()
 }
 #[derive(Deserialize)]
@@ -166,9 +162,9 @@ fn delete_selection(s: &mut Settings, a: &Value) -> Result<()> {
         (!ids.is_empty() || !groups.is_empty())
             && ids.len() == request.ids.len()
             && groups.len() == request.groups.len(),
-        "Invalid selection."
+        messages::SELECTION
     );
-    let changed = s.l(
+    let changed = Text(
         "The selection changed. Nothing was deleted. Select the items again.",
         "선택한 항목이 변경되어 삭제하지 않았습니다. 다시 선택하세요.",
     );
@@ -235,7 +231,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
         "arrange" => s.arrange(crate::grid::Move::deserialize(a)?)?,
         "reorder" => {
             let order = indices(s, a)?;
-            ensure!(order.len() == s.profiles.len(), "The profile list changed.");
+            ensure!(order.len() == s.profiles.len(), messages::SELECTION);
             s.profiles = order.into_iter().map(|i| s.profiles[i].clone()).collect();
         }
         "delete" => delete_selection(s, a)?,
@@ -253,7 +249,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
                 p.regex_name = string(a, "name")?.trim().into();
                 ensure!(
                     !p.regex_name.is_empty(),
-                    s.l("Enter a name.", "이름을 입력하세요.")
+                    Text("Enter a name.", "이름을 입력하세요.")
                 );
                 p.description = string(a, "note")?.into();
                 p.group_id = group()?;
@@ -275,7 +271,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
             s.setting(string(a, "key")?, &a["value"])?;
         }
         "import" => *s = s.import(std::path::Path::new(string(a, "path")?))?,
-        _ => bail!("Unknown editor command."),
+        _ => bail!(messages::REQUEST),
     }
     Ok(edit)
 }
@@ -316,6 +312,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.groups[0].description, "");
+    }
+
+    #[test]
+    fn multiline_descriptions_survive_metadata_save_reload_and_display() {
+        let mut s = Settings::default();
+        let group = s.upsert_group(None, "Docs", None).unwrap();
+        let id = change(&mut s, "new", &json!({})).unwrap().focus.unwrap();
+        let note = "문장 정리\n\n3번째 줄\n다음 줄";
+        let description = "첫째\n둘째\n셋째";
+        change(
+            &mut s,
+            "group",
+            &json!({"group":group,"name":"Docs","description":description}),
+        )
+        .unwrap();
+        change(
+            &mut s,
+            "metadata",
+            &json!({"id":id,"name":"PDF","note":note,"group":group}),
+        )
+        .unwrap();
+        let stored = serde_json::to_vec(&s).unwrap();
+        let restored: Settings = serde_json::from_slice(&stored).unwrap();
+        let msg = state(&restored, None, |_| false);
+        assert_eq!(msg["profiles"][0]["note"], note);
+        assert_eq!(msg["groups"][0]["description"], description);
     }
 
     #[test]

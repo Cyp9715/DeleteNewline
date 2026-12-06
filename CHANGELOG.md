@@ -2,6 +2,9 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Right-align editor section headings and field labels. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
+- Remove the outlines from the floating controls. Hide tooltips and floating captions while dragging cards or rules.
+- Localize editor and tray warnings, input menus and startup errors in English and Korean. Identify the failing rule in preview errors and wrap longer tray messages.
 - Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons with Phosphor icons for settings and new profiles.
 - Assign or clear shortcuts directly above the regex chain. Keep group selection in the name and description dialog. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
 - Show orange dashed sources and solid destinations for card and rule drags. Remove a group when its last member leaves. Keep Ungroup in the group context menu.

@@ -3,6 +3,9 @@ use gpui::prelude::FluentBuilder;
 use gpui_component::{ActiveTheme, input::Input, tooltip::Tooltip};
 
 mod forms;
+mod input_menu;
+pub(crate) use input_menu::InputMenu;
+use input_menu::text_field;
 mod library;
 mod scrollbar;
 use scrollbar::scrollbar;
@@ -118,53 +121,43 @@ fn hint(text: &'static str, c: Palette) -> Div {
     label(text, c.muted).text_size(px(12.)).line_height(px(18.))
 }
 
-struct DragLabel {
-    text: String,
-    scroll: Option<(ScrollHandle, std::time::Instant)>,
+// The source and destination outlines provide the drag feedback. Keep the
+// pointer clear while still driving edge scrolling from the drag view.
+struct DragScroll {
+    scroll: ScrollHandle,
+    last: std::time::Instant,
 }
 
-impl DragLabel {
-    fn new(text: String, scroll: Option<ScrollHandle>) -> Self {
+impl DragScroll {
+    fn new(scroll: ScrollHandle) -> Self {
         Self {
-            text,
-            scroll: scroll.map(|handle| (handle, std::time::Instant::now())),
+            scroll,
+            last: std::time::Instant::now(),
         }
     }
 }
 
-impl Render for DragLabel {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Palette::new(cx);
+impl Render for DragScroll {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let cursor = w.mouse_position();
         // Only an active drag can schedule another frame. Stop immediately at
         // a scroll limit or when the pointer leaves the edge of the grid.
-        if let Some((handle, last)) = &mut self.scroll {
-            let bounds = handle.bounds();
-            let now = std::time::Instant::now();
-            let dt = now.duration_since(*last).as_secs_f32().min(0.04);
-            *last = now;
-            if bounds.contains(&cursor) {
-                let speed =
-                    model::edge_speed((cursor.y - bounds.top()).into(), bounds.size.height.into());
-                let mut offset = handle.offset();
-                let y = (offset.y + px(dt * speed)).clamp(-handle.max_offset().height, px(0.));
-                if y != offset.y {
-                    offset.y = y;
-                    handle.set_offset(offset);
-                    w.request_animation_frame();
-                }
+        let bounds = self.scroll.bounds();
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.04);
+        self.last = now;
+        if bounds.contains(&cursor) {
+            let speed =
+                model::edge_speed((cursor.y - bounds.top()).into(), bounds.size.height.into());
+            let mut offset = self.scroll.offset();
+            let y = (offset.y + px(dt * speed)).clamp(-self.scroll.max_offset().height, px(0.));
+            if y != offset.y {
+                offset.y = y;
+                self.scroll.set_offset(offset);
+                w.request_animation_frame();
             }
         }
-        anchored()
-            .position(cursor)
-            .offset(point(px(12.), px(16.)))
-            .child(
-                card(c)
-                    .p_2()
-                    .max_w(px(290.))
-                    .shadow_md()
-                    .child(label(self.text.clone(), c.ink).truncate()),
-            )
+        Empty
     }
 }
 
@@ -180,10 +173,10 @@ impl Editor {
                 .map(|f| (CardId::Profile(f.id), f.regex_name.clone())),
             Page::Settings => None,
         };
-        let bar = row().flex_shrink_0().gap(px(10.)).px(px(22.)).h(px(64.));
+        let bar = row().flex_shrink_0().gap(px(10.)).px(px(22.));
         let back = small("back", "\u{e72b}", c).on_click(cx.listener(|s, _, w, cx| s.back(w, cx)));
         let Some((target, name)) = target else {
-            return bar.child(back).child(
+            return bar.h(px(64.)).child(back).child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(25.))
@@ -202,29 +195,32 @@ impl Editor {
         } else {
             self.l("Edit regex", "정규식 편집")
         };
-        bar.child(
-            side()
-                .when(group, |x| x.child(self.group_back_button(c, cx)))
-                .when(!group, |x| x.child(back)),
-        )
-        .child(
-            flex()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_center()
-                .line_clamp(1)
-                .text_ellipsis()
-                .text_size(px(25.))
-                .child(heading),
-        )
-        .child(
-            side().justify_end().child(
-                small("edit-name", "\u{e70f}", c)
-                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.edit_metadata(target.clone(), w, cx)),
-                    ),
-            ),
-        )
+        bar.h(px(48.))
+            .child(
+                side()
+                    .when(group, |x| x.child(self.group_back_button(c, cx)))
+                    .when(!group, |x| x.child(back)),
+            )
+            .child(
+                flex()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .line_clamp(1)
+                    .text_ellipsis()
+                    .text_size(px(19.))
+                    .child(heading),
+            )
+            .child(
+                side().justify_end().child(
+                    small("edit-name", "\u{e70f}", c)
+                        .when(!cx.has_active_drag(), |x| {
+                            x.tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        })
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.edit_metadata(target.clone(), w, cx)),
+                        ),
+                ),
+            )
     }
 }
 
@@ -453,6 +449,7 @@ impl Render for Editor {
             .when_some(self.popup.as_ref(), |x, p| {
                 x.child(self.popup_view(p, w, c, cx))
             })
+            .when_some(self.input_menu.as_ref(), |x, menu| x.child(menu.view()))
             .when_some(self.toast.as_ref(), |x, (toast, _)| x.child(toast.clone()))
     }
 }

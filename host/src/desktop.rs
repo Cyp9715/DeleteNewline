@@ -7,6 +7,7 @@ use crate::{
     editor::{self, Editor},
     keys::Key,
     mcp::Server,
+    messages::{self, Text},
     os,
     window::{self, Window},
 };
@@ -88,7 +89,7 @@ impl Host {
             rx.recv_timeout(timeout)
                 .context("The settings writer did not respond.")?
         })
-        .with_context(|| format!("Cannot start MCP on 127.0.0.1:{port}"))
+        .context(messages::ServerPort(port))
     }
     fn commit(&mut self, next: Settings, strict: Option<Key>) -> Result<()> {
         next.validate()?;
@@ -100,22 +101,28 @@ impl Host {
         let startup = next.startup != self.settings.startup;
         ensure!(
             !startup || !self.isolated,
-            "Startup is disabled in isolated mode."
+            Text(
+                "Startup is disabled in isolated mode.",
+                "격리 모드에서는 Windows 시작 시 실행을 설정할 수 없습니다."
+            )
         );
         if let Some(key) = strict {
             self.window.reserve(key, &next)?;
         }
         let changed = (|| -> Result<()> {
             if startup {
-                os::set_startup(next.startup)?;
+                os::set_startup(next.startup).context(Text(
+                    "Could not change the startup setting. Check Startup apps in Windows Settings.",
+                    "시작 설정을 변경할 수 없습니다. Windows 설정에서 시작 앱을 확인하세요.",
+                ))?;
             }
-            next.save(&self.file)
+            next.save(&self.file).context(messages::SAVE)
         })();
         if let Err(e) = changed {
             self.window.sync(&self.settings);
             if startup {
                 os::set_startup(self.settings.startup)
-                    .context("Failed to restore the login setting")?;
+                    .context(Text("Could not restore the startup setting. Check Startup apps in Windows Settings.", "시작 설정을 복원할 수 없습니다. Windows 설정에서 시작 앱을 확인하세요."))?;
             }
             return Err(e);
         }
@@ -146,11 +153,17 @@ impl Host {
     fn show(&mut self, explicit: bool) -> Result<()> {
         if self.editor.is_none() {
             self.epoch += 1;
-            self.editor = Some(Editor::open(
-                self.bus.clone(),
-                self.epoch,
-                &self.file.with_file_name("Window.json"),
-            )?);
+            self.editor = Some(
+                Editor::open(
+                    self.bus.clone(),
+                    self.epoch,
+                    &self.file.with_file_name("Window.json"),
+                )
+                .context(Text(
+                    "Could not open the editor. Check the installation and try again.",
+                    "편집기를 열 수 없습니다. 설치 상태를 확인한 후 다시 시도하세요.",
+                ))?,
+            );
             self.state(None);
         }
         if explicit && let Some(editor) = &self.editor {
@@ -163,7 +176,8 @@ impl Host {
         let seq = agent::number(a, "seq")?;
         let profile = self.settings.profiles[self.settings.index(id)?].clone();
         if let Some(e) = &self.editor {
-            e.preview(seq, profile)?;
+            e.preview(seq, profile, self.settings.ko())
+                .context(messages::PREVIEW)?;
         }
         Ok(())
     }
@@ -250,7 +264,9 @@ impl Host {
                     } else {
                         None
                     };
-                    self.send(json!({"kind":"error","message":format!("{e:#}"),"seq":seq}));
+                    let fallback = messages::command(a["op"].as_str().unwrap_or_default());
+                    let message = messages::display(&e, self.settings.ko(), fallback);
+                    self.send(json!({"kind":"error","message":message,"seq":seq}));
                     if seq.is_none() {
                         self.state(None);
                     }
@@ -323,7 +339,11 @@ impl Host {
                 self.clipboard
                     .changed(self.window.hwnd, move |profile, outcome| {
                         let _ = bus.post(Event::Clipboard(profile, outcome));
-                    })?;
+                    })
+                    .context(Text(
+                        "Could not process the clipboard. Try the shortcut again.",
+                        "클립보드를 처리할 수 없습니다. 단축키를 다시 눌러 보세요.",
+                    ))?;
             }
             WM_POWERBROADCAST => {
                 self.clipboard.clear();
@@ -381,7 +401,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
         settings.startup = os::startup().unwrap_or(false);
     }
     if dirty {
-        settings.save(&file)?;
+        settings.save(&file).context(messages::SAVE)?;
     }
     if !isolated {
         // A failed skill refresh must not block hotkeys or the editor.
@@ -418,7 +438,10 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
                 let mut next = (*host.settings).clone();
                 next.mcp = false;
                 host.commit(next, None)?;
-                host.notify("Delete Newline", &format!("{e:#}"));
+                host.notify(
+                    "Delete Newline",
+                    &messages::display(&e, host.settings.ko(), messages::REQUEST),
+                );
             }
         }
     }
@@ -441,7 +464,10 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     }
     while let Some(msg) = host.window.next()? {
         if let Err(e) = host.message(msg) {
-            host.notify("Delete Newline", &format!("{e:#}"));
+            host.notify(
+                "Delete Newline",
+                &messages::display(&e, host.settings.ko(), messages::REQUEST),
+            );
         }
         if host.exiting && host.editor.is_none() {
             break;

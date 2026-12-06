@@ -4,15 +4,15 @@ struct RuleDrag(usize);
 
 // Bubble through the text control first, then stop before the row can
 // start a drag. Selecting a pattern must never move its rule.
-fn rule_input(input: Input) -> Div {
-    div()
-        .w_full()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(input)
+fn rule_input(field: &Field, color: Hsla, cx: &mut Cx) -> Div {
+    text_field(field, false, cx, |x| {
+        x.font_family("Consolas").text_color(color)
+    })
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn section(text: &'static str) -> Div {
-    title(text).mt(px(14.)).mb(px(2.)).ml(px(3.))
+    row().justify_end().pr(px(3.)).mb(px(2.)).child(title(text))
 }
 fn line(name: &'static str, element: impl IntoElement) -> Div {
     row()
@@ -69,13 +69,20 @@ impl Editor {
             .when(!key.is_empty(), |x| {
                 x.child(
                     small("clear-key", "\u{e711}", c)
-                        .tooltip(move |w, cx| Tooltip::new(clear).build(w, cx))
+                        .when(!cx.has_active_drag(), |x| {
+                            x.tooltip(move |w, cx| Tooltip::new(clear).build(w, cx))
+                        })
                         .on_click(cx.listener(|s, _, w, cx| s.set_shortcut(0, 0, w, cx))),
                 )
             });
         card(c)
-            .py(px(10.))
-            .mb(px(9.))
+            .child(hint(
+                self.l(
+                    "Select text in another app and press this shortcut to copy the result to the clipboard.",
+                    "다른 프로그램에서 텍스트를 선택하고 단축키를 누르면 변환된 내용이 클립보드에 복사됩니다.",
+                ),
+                c,
+            ))
             .child(line(self.l("Shortcut", "단축키"), controls))
     }
 
@@ -88,7 +95,6 @@ impl Editor {
             c,
         ));
         for (i, (pattern, replacement)) in f.rules.iter().enumerate() {
-            let drag_title = self.l("Rule", "규칙");
             let editor = cx.entity().downgrade();
             let moving = matches!(self.dragging, Some(DragOrigin::Rule(index)) if i == index);
             rules = rules.child(
@@ -109,7 +115,7 @@ impl Editor {
                             s.dragging = Some(DragOrigin::Rule(i));
                             cx.notify();
                         });
-                        cx.new(|_| DragLabel::new(format!("{} {}", drag_title, i + 1), None))
+                        cx.new(|_| Empty)
                     })
                     .child(label(format!("{:02}", i + 1), c.muted))
                     .child(
@@ -119,15 +125,11 @@ impl Editor {
                             .gap(px(5.))
                             .child(line(
                                 self.l("Regular expression", "정규식 표현"),
-                                rule_input(Input::new(pattern).font_family("Consolas")),
+                                rule_input(pattern, c.ink, cx),
                             ))
                             .child(line(
                                 self.l("└  Replace with", "└  치환하기"),
-                                rule_input(
-                                    Input::new(replacement)
-                                        .font_family("Consolas")
-                                        .text_color(c.replacement),
-                                ),
+                                rule_input(replacement, c.replacement, cx),
                             )),
                     )
                     .child(
@@ -164,26 +166,44 @@ impl Editor {
                     })),
             );
         }
-        col().w_full().max_w(px(900.)).flex_shrink_0().gap(px(5.))
-            .child(self.shortcut_row(f,c,cx))
-            .child(title(self.l("Regex chain","정규식 체인")).ml(px(3.)).mb(px(2.))).child(rules)
-            .child(button("add-rule",c).h(px(49.)).bg(c.panel).border_1().border_color(c.border)
-                .child(svg().path(icons::ADD).size(px(18.)).text_color(c.ink)).child(self.l("Add regex item","정규식 항목 추가"))
-                .on_click(cx.listener(|s,_,w,cx|{
-                    if let Some(f)=s.form.as_mut(){
-                        let pair=rule_fields(&Rule::default(),w,cx);
-                        pair.0.update(cx,|state,cx|state.focus(w,cx));
-                        f.rules.push(pair);s.changed(cx);
-                    }
-                })))
-            .child(section(self.l("Test regex chain","정규식 체인 테스트")))
-            .child(card(c)
-                .child(hint(self.l("Type or paste sample text. The result updates below as you edit the rules.",
-                    "위쪽에 테스트할 텍스트를 입력하면 정규식 체인을 적용한 결과가 아래에 표시됩니다."),c))
-                .child(Input::new(&f.input).h(px(300.)))
-                .child(row().justify_center().h(px(28.)).child(icon("\u{e70d}")))
-                .child(Input::new(&f.output).h(px(300.)).disabled(true))
-            )
+        let add = button("add-rule", c)
+            .h(px(49.))
+            .bg(c.panel)
+            .border_1()
+            .border_color(c.border)
+            .child(svg().path(icons::ADD).size(px(18.)).text_color(c.ink))
+            .child(self.l("Add regex item", "정규식 항목 추가"))
+            .on_click(cx.listener(|s, _, w, cx| {
+                if let Some(f) = s.form.as_mut() {
+                    let pair = rule_fields(&Rule::default(), w, cx);
+                    pair.0.update(cx, |state, cx| state.focus(w, cx));
+                    f.rules.push(pair);
+                    s.changed(cx);
+                }
+            }));
+        let test = card(c)
+            .child(hint(
+                self.l(
+                    "Type or paste sample text. The result updates below as you edit the rules.",
+                    "위쪽에 테스트할 텍스트를 입력하면 정규식 체인을 적용한 결과가 아래에 표시됩니다.",
+                ),
+                c,
+            ))
+            .child(text_field(&f.input, false, cx, |x| x.h(px(300.))))
+            .child(row().justify_center().h(px(28.)).child(icon("\u{e70d}")))
+            .child(text_field(&f.output, true, cx, |x| x.h(px(300.))));
+        col()
+            .w_full()
+            .max_w(px(900.))
+            .flex_shrink_0()
+            .gap(px(5.))
+            .child(section(self.l("Shortcut settings", "단축키 설정")))
+            .child(self.shortcut_row(f, c, cx))
+            .child(section(self.l("Regex chain", "정규식 체인")).mt(px(14.)))
+            .child(rules)
+            .child(add)
+            .child(section(self.l("Test regex chain", "정규식 체인 테스트")).mt(px(14.)))
+            .child(test)
     }
 
     fn switch(&self, key: &'static str, on: bool, c: Palette, cx: &mut Cx) -> Stateful<Div> {
@@ -274,7 +294,7 @@ impl Editor {
                     .flex_shrink_0()
                     .w(px(96.))
                     .min_w(px(96.))
-                    .child(Input::new(&self.port).disabled(o.mcp)),
+                    .child(text_field(&self.port, o.mcp, cx, |x| x)),
             )
             .child(self.switch("McpEnabled", o.mcp, c, cx));
         let help = hint(self.l(

@@ -1,5 +1,6 @@
 //! The message pump owns the HWND and every hotkey registration. Sent
 //! messages are reposted so a nested Win32 call cannot re-enter the catalog.
+use crate::messages::{Formatted, Text};
 use crate::{
     data::{Profile, Settings},
     keys::Key,
@@ -99,7 +100,13 @@ impl Window {
         unsafe {
             let lock = CreateMutexW(null(), 0, name.as_ptr());
             let exists = GetLastError() == ERROR_ALREADY_EXISTS;
-            ensure!(!lock.is_null(), "Cannot create single-instance lock.");
+            ensure!(
+                !lock.is_null(),
+                Text(
+                    "Cannot create single-instance lock.",
+                    "앱의 중복 실행 여부를 확인할 수 없습니다."
+                )
+            );
             let instance = Instance(lock);
             if exists {
                 for _ in 0..30 {
@@ -125,7 +132,10 @@ impl Window {
             };
             ensure!(
                 RegisterClassW(&class) != 0,
-                "Cannot register the tray window."
+                Text(
+                    "Cannot register the tray window.",
+                    "트레이 창을 등록할 수 없습니다."
+                )
             );
             TASKBAR.store(
                 RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -145,7 +155,13 @@ impl Window {
                 module,
                 null(),
             );
-            ensure!(!hwnd.is_null(), "Cannot create the tray window.");
+            ensure!(
+                !hwnd.is_null(),
+                Text(
+                    "Cannot create the tray window.",
+                    "트레이 창을 만들 수 없습니다."
+                )
+            );
             let icon = LoadIconW(module, std::ptr::without_provenance::<u16>(1));
             Ok(Some(Self {
                 hwnd,
@@ -164,8 +180,10 @@ impl Window {
             loop {
                 match GetMessageW(&mut msg, null_mut(), 0, 0) {
                     -1 => {
-                        return Err(std::io::Error::last_os_error())
-                            .context("Windows message loop failed");
+                        return Err(std::io::Error::last_os_error()).context(Text(
+                            "Windows message loop failed.",
+                            "Windows 메시지를 처리할 수 없습니다.",
+                        ));
                     }
                     0 => return Ok(None),
                     _ => {}
@@ -293,12 +311,14 @@ impl Window {
     pub fn reserve(&mut self, key: Key, settings: &Settings) -> Result<()> {
         ensure!(
             self.register(key),
-            "{} · {}",
-            key.display(),
-            settings.l(
-                "Shortcut unavailable. Choose a different combination.",
-                "등록할 수 없는 단축키입니다. 다른 조합을 선택하세요."
-            )
+            Formatted(format!(
+                "{} · {}",
+                key.display(),
+                settings.l(
+                    "Shortcut unavailable. Choose a different combination.",
+                    "등록할 수 없는 단축키입니다. 다른 조합을 선택하세요."
+                )
+            ))
         );
         Ok(())
     }

@@ -86,6 +86,7 @@ struct Editor {
     groups: Vec<Group>,
     current_group: Option<String>,
     popup: Option<Popup>,
+    input_menu: Option<view::InputMenu>,
     dragging: Option<DragOrigin>,
     grid_scroll: ScrollHandle,
     port: Field,
@@ -166,6 +167,7 @@ impl Editor {
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                s.input_menu = None;
                 cx.stop_active_drag(w);
             }
             s.record_state(w)
@@ -205,6 +207,7 @@ impl Editor {
             groups: Vec::new(),
             current_group: None,
             popup: None,
+            input_menu: None,
             dragging: None,
             grid_scroll: ScrollHandle::new(),
             port,
@@ -308,6 +311,9 @@ impl Editor {
                     || settings.port != self.settings.port
                     || settings.mcp != self.settings.mcp;
                 let theme_changed = first || settings.theme != self.settings.theme;
+                if first || settings.ko != self.settings.ko {
+                    gpui_component::set_locale(if settings.ko { "ko" } else { "en" });
+                }
                 let topmost_changed = settings.top != self.settings.top;
                 let old_index = self
                     .form
@@ -451,6 +457,14 @@ impl Editor {
                     cx,
                 );
             }
+            Response::Invalid => self.notify_user(
+                self.l(
+                    "Could not read the response from Delete Newline. Reopen the editor.",
+                    "Delete Newline의 응답을 읽을 수 없습니다. 편집기를 다시 열어 주세요.",
+                ),
+                ToastKind::Error,
+                cx,
+            ),
             Response::Shutdown => self.close(cx),
             Response::Closed => {
                 if self.closing {
@@ -582,6 +596,7 @@ impl Editor {
     }
 
     fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
+        self.input_menu = None;
         self.flush(cx);
         self.stop_recording(w, cx);
         w.focus(&self.root);
@@ -684,6 +699,7 @@ impl Editor {
     }
 
     fn cancel_popup(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.input_menu = None;
         if matches!(
             self.popup,
             Some(Popup::Metadata {
@@ -717,6 +733,9 @@ impl Editor {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.input_menu.is_some() {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if key == "escape" && cx.stop_active_drag(w) {
@@ -747,6 +766,12 @@ impl Editor {
             if key == "escape" {
                 self.cancel_popup(w, cx);
             } else if key == "enter" {
+                // Let the multiline input handle Enter, including during IME composition.
+                if let Some(Popup::Metadata { description, .. }) = &self.popup
+                    && description.focus_handle(cx).is_focused(w)
+                {
+                    return;
+                }
                 self.submit_metadata(w, cx);
             } else {
                 return;
@@ -854,7 +879,7 @@ impl Editor {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: None,
+                prompt: Some(self.l("Import", "가져오기").into()),
             });
             cx.spawn_in(w, async move |this, cx| {
                 if let Ok(Ok(Some(paths))) = files.await
