@@ -158,6 +158,7 @@ impl Host {
                     self.bus.clone(),
                     self.epoch,
                     &self.file.with_file_name("Window.json"),
+                    &self.settings.theme,
                 )
                 .context(Text(
                     "Could not open the editor. Check the installation and try again.",

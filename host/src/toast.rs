@@ -1,6 +1,6 @@
 //! Transient, non-activating tray notifications. Only the notification owns
 //! a timer and GDI surface. No editor, renderer or helper thread is needed.
-use crate::countdown;
+use crate::{countdown, fluent};
 use std::{
     cell::{Cell, RefCell},
     ptr::{null, null_mut},
@@ -114,6 +114,12 @@ fn toast_height(dc: HDC, dpi: u32, width: i32, detail: &str) -> i32 {
 }
 
 impl Toast {
+    // GDI COLORREF stores sRGB in BGR byte order.
+    fn color(&self, light: u32, dark: u32) -> u32 {
+        let rgb = if self.dark { dark } else { light };
+        rgb.swap_bytes() >> 8
+    }
+
     fn px(&self, n: i32) -> i32 {
         scale(self.dpi, n)
     }
@@ -141,15 +147,15 @@ impl Toast {
             ..Default::default()
         };
         unsafe {
-            let brush = CreateSolidBrush(if self.dark { 0x343434 } else { 0xffffff });
+            let brush = CreateSolidBrush(self.color(fluent::NEUTRAL_BACKGROUND_1, 0x343434));
             FillRect(dc, &rect, brush);
             DeleteObject(brush);
-            let edge = CreateSolidBrush(if self.dark { 0x515151 } else { 0xe7ded7 });
+            let edge = CreateSolidBrush(self.color(fluent::NEUTRAL_STROKE_1, 0x515151));
             FrameRect(dc, &rect, edge);
             DeleteObject(edge);
             SetBkMode(dc, TRANSPARENT as i32);
             // Use the app's Fluent accent for the small status mark.
-            let accent = CreateSolidBrush(if self.dark { 0xffcd60 } else { 0xc06700 });
+            let accent = CreateSolidBrush(self.color(fluent::BRAND_BACKGROUND, 0x60cdff));
             FillRect(
                 dc,
                 &RECT {
@@ -167,14 +173,14 @@ impl Toast {
                     10,
                     14,
                     600,
-                    if self.dark { 0xf7f7f7 } else { 0x231c18 },
+                    self.color(fluent::NEUTRAL_FOREGROUND_1, 0xf7f7f7),
                 ),
                 (
                     detail,
                     33,
                     13,
                     400,
-                    if self.dark { 0xd0d0d0 } else { 0x716157 },
+                    self.color(fluent::NEUTRAL_FOREGROUND_2, 0xd0d0d0),
                 ),
             ] {
                 let font = toast_font(self.dpi, font_size, weight);
@@ -236,7 +242,7 @@ impl Toast {
                     SelectObject(dc, prev);
                     DeleteObject(pen);
                 };
-                let ink = if self.dark { 0xc4c4c4 } else { 0x716157 };
+                let ink = self.color(fluent::NEUTRAL_FOREGROUND_2, 0xc4c4c4);
                 if self.hover.get() {
                     let d = self.px(5);
                     for dx in [-d, d] {
@@ -257,7 +263,7 @@ impl Toast {
                 } else {
                     let radius = self.px(9) as f32;
                     for (fraction, color) in [
-                        (1., if self.dark { 0x525252 } else { 0xe7e7e7 }),
+                        (1., self.color(fluent::NEUTRAL_STROKE_1, 0x525252)),
                         (countdown::frame(self.start.elapsed()).remaining, ink),
                     ] {
                         let mut pts = [POINT::default(); 65];

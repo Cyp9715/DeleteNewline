@@ -36,11 +36,12 @@ pub struct Editor {
     previews: Latest<Preview>,
 }
 impl Editor {
-    pub fn open(bus: Bus, epoch: u64, placement: &std::path::Path) -> Result<Self> {
+    pub fn open(bus: Bus, epoch: u64, placement: &std::path::Path, theme: &str) -> Result<Self> {
         let dir = os::exe_dir()?;
         let mut child = Command::new(dir.join("delete-newline-editor.exe"))
             .current_dir(dir)
             .env("DELETE_NEWLINE_WINDOW_FILE", placement)
+            .env("DELETE_NEWLINE_THEME", theme)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

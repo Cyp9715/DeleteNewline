@@ -7,7 +7,7 @@ const GRID_INSET: f32 = 18.;
 const BUTTON_SIZE: f32 = 42.;
 const TILE_RADIUS: f32 = 5.;
 
-fn grid_button(id: &'static str, path: &'static str, size: f32, c: Palette) -> Stateful<Div> {
+fn grid_button(id: &'static str, path: &'static str, size: f32) -> Stateful<Div> {
     row()
         .id(id)
         .absolute()
@@ -17,11 +17,16 @@ fn grid_button(id: &'static str, path: &'static str, size: f32, c: Palette) -> S
         .rounded_full()
         .justify_center()
         .cursor_pointer()
-        .bg(c.panel)
+        .bg(rgb(fluent::ORANGE_TINT_10))
         .shadow_sm()
-        .hover(move |x| x.bg(c.tint))
-        .active(move |x| x.bg(c.hover))
-        .child(svg().path(path).size(px(size)).text_color(c.accent))
+        .hover(|x| x.bg(rgb(fluent::ORANGE_TINT_20)))
+        .active(|x| x.bg(rgb(fluent::ORANGE_PRIMARY)))
+        .child(
+            svg()
+                .path(path)
+                .size(px(size))
+                .text_color(rgb(fluent::NEUTRAL_FOREGROUND_1)),
+        )
 }
 
 impl Editor {
@@ -327,7 +332,11 @@ impl Editor {
                     .child(
                         label(
                             p.shortcut.clone(),
-                            rgb(if p.failed { 0xff0000 } else { 0x808080 }).into(),
+                            if p.failed {
+                                c.shortcut_failed
+                            } else {
+                                c.shortcut
+                            },
                         )
                         .flex_shrink_0()
                         .text_size(px(12.))
@@ -619,13 +628,13 @@ impl Editor {
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
-                    grid_button("settings", icons::SETTINGS, 22., c)
+                    grid_button("settings", icons::SETTINGS, 22.)
                         .left(px(GRID_INSET))
                         .tooltip(move |w, cx| Tooltip::new(settings_tip).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
                 )
                 .child(
-                    grid_button("add", icons::ADD, 24., c)
+                    grid_button("add", icons::ADD, 24.)
                         .right(px(GRID_INSET))
                         .tooltip(move |w, cx| Tooltip::new(add_tip).build(w, cx))
                         .on_click(cx.listener(|s, _, _, _| {
@@ -692,9 +701,13 @@ impl Editor {
                                 .child(
                                     action("confirm", c)
                                         .when(destructive, |x| {
-                                            x.bg(rgb(0xb42332))
+                                            x.bg(rgb(fluent::STATUS_DANGER_BACKGROUND_3))
                                                 .text_color(white())
-                                                .hover(|s| s.bg(rgb(0xc12b3a)))
+                                                .hover(|s| {
+                                                    s.bg(rgb(
+                                                        fluent::STATUS_DANGER_BACKGROUND_3_HOVER,
+                                                    ))
+                                                })
                                         })
                                         .child(*accept)
                                         .on_click(cx.listener(|s, _, w, cx| {
@@ -724,7 +737,7 @@ impl Editor {
                 } else {
                     self.l("Regex name", "정규식 이름")
                 };
-                let field_label = |text: &'static str| label(text, c.ink).text_right();
+                let field_label = |text: &'static str| label(text, c.ink);
                 let current = self
                     .groups
                     .iter()
@@ -758,7 +771,7 @@ impl Editor {
                                             .min_w_0()
                                             .bg(c.bg)
                                             .border_1()
-                                            .border_color(c.border)
+                                            .border_color(c.control_border)
                                             .child(icon("\u{e8b7}"))
                                             .child(flex().truncate().child(current.to_owned()))
                                             .child(icon("\u{e70d}").text_size(px(11.)))

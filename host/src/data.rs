@@ -680,11 +680,24 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn missing_theme_defaults_to_dark_and_user_choices_survive_reload() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.theme, "Dark");
+        for choice in ["Light", "Default", "Dark"] {
+            settings.setting("Theme", &json!(choice)).unwrap();
+            let saved = serde_json::to_vec(&settings).unwrap();
+            settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(settings.theme, choice);
+        }
+    }
+
+    #[test]
     fn settings_roundtrip() {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let file = dir.join("Settings.json");
         let (mut s, fresh) = Settings::load(&file, true).unwrap();
         assert!(fresh && s.mcp);
+        assert_eq!(s.theme, "Dark");
         assert_eq!(s.profiles[0].hotkey.display(), "Alt + F1");
         s.language = "ko-KR".into();
         s.profiles.push(Arc::new(Profile::new("날짜")));

@@ -22,6 +22,10 @@ struct Palette {
     tint: Hsla,
     accent: Hsla,
     primary: Hsla,
+    primary_hover: Hsla,
+    shortcut: Hsla,
+    shortcut_failed: Hsla,
+    control_border: Hsla,
     danger: Hsla,
     good: Hsla,
     replacement: Hsla,
@@ -30,23 +34,35 @@ struct Palette {
 
 impl Palette {
     fn new(cx: &App) -> Self {
-        let dark = cx.theme().mode.is_dark();
+        Self::for_mode(cx.theme().mode.is_dark())
+    }
+
+    fn for_mode(dark: bool) -> Self {
         let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        let primary = color(fluent::BRAND_BACKGROUND, 0x60cdff);
         Self {
-            bg: color(0xf5f7fa, 0x282828),
-            on_primary: color(0xeef1f5, 0x202020),
-            panel: color(0xffffff, 0x1f1f1f),
-            ink: color(0x181c23, 0xf7f7f7),
-            muted: color(0x576171, 0xb4b4b4),
-            border: color(0xd7dee7, 0x363636),
-            hover: color(0xe6eaf1, 0x383838),
-            tint: color(0xd9edff, 0x163e51),
-            accent: color(0x005da6, 0x60cdff),
-            primary: color(0x0067c0, 0x60cdff),
-            danger: color(0xb32c3c, 0xff99a4),
-            good: color(0x177757, 0x6fd0a7),
-            replacement: color(0x9a4700, 0xffaa40),
-            drag: color(0xe5670c, 0xff9b42),
+            bg: color(fluent::NEUTRAL_BACKGROUND_4, 0x282828),
+            on_primary: color(fluent::NEUTRAL_BACKGROUND_1, 0x202020),
+            panel: color(fluent::NEUTRAL_BACKGROUND_1, 0x1f1f1f),
+            ink: color(fluent::NEUTRAL_FOREGROUND_1, 0xf7f7f7),
+            muted: color(fluent::NEUTRAL_FOREGROUND_2, 0xb4b4b4),
+            border: color(fluent::NEUTRAL_STROKE_1, 0x363636),
+            hover: color(fluent::NEUTRAL_BACKGROUND_3_HOVER, 0x383838),
+            tint: color(fluent::BRAND_BACKGROUND_2, 0x163e51),
+            accent: color(fluent::BRAND_FOREGROUND_2, 0x60cdff),
+            primary,
+            primary_hover: if dark {
+                primary.opacity(0.85)
+            } else {
+                rgb(fluent::BRAND_BACKGROUND_HOVER).into()
+            },
+            shortcut: color(fluent::NEUTRAL_FOREGROUND_3, 0x808080),
+            shortcut_failed: color(fluent::STATUS_DANGER_FOREGROUND_1, 0xff0000),
+            control_border: color(fluent::NEUTRAL_STROKE_ACCESSIBLE, 0x363636),
+            danger: color(fluent::STATUS_DANGER_FOREGROUND_1, 0xff99a4),
+            good: color(fluent::STATUS_SUCCESS_FOREGROUND_1, 0x6fd0a7),
+            replacement: color(fluent::PEACH_FOREGROUND_2, 0xffaa40),
+            drag: color(fluent::ORANGE_PRIMARY, 0xff9b42),
         }
     }
 }
@@ -115,7 +131,7 @@ fn action(id: impl Into<ElementId>, c: Palette) -> Stateful<Div> {
         .bg(c.primary)
         .text_color(c.on_primary)
         .font_weight(FontWeight::SEMIBOLD)
-        .hover(move |x| x.bg(c.primary.opacity(0.85)))
+        .hover(move |x| x.bg(c.primary_hover))
 }
 fn hint(text: &'static str, c: Palette) -> Div {
     label(text, c.muted).text_size(px(12.)).line_height(px(18.))
@@ -306,7 +322,7 @@ impl Render for Toast {
                 if cx.theme().mode.is_dark() {
                     rgb(0xffc76a)
                 } else {
-                    rgb(0x915300)
+                    rgb(fluent::STATUS_WARNING_FOREGROUND_1)
                 }
                 .into(),
             ),
@@ -336,12 +352,12 @@ impl Render for Toast {
                     .border_color(if cx.theme().mode.is_dark() {
                         rgb(0x515151)
                     } else {
-                        rgb(0xd7dee7)
+                        rgb(fluent::NEUTRAL_STROKE_1)
                     })
                     .bg(if cx.theme().mode.is_dark() {
                         rgb(0x343434)
                     } else {
-                        rgb(0xffffff)
+                        rgb(fluent::NEUTRAL_BACKGROUND_1)
                     })
                     .shadow_lg()
                     .child(
@@ -413,7 +429,7 @@ impl Render for Editor {
             if self.page == Page::Settings {
                 content = content.child(self.preferences(w, c, cx));
             } else if let Some(f) = &self.form {
-                content = content.child(self.details(f, c, cx));
+                content = content.child(self.details(f, w, c, cx));
             }
             body = body.child(
                 col()
@@ -451,5 +467,48 @@ impl Render for Editor {
             })
             .when_some(self.input_menu.as_ref(), |x, menu| x.child(menu.view()))
             .when_some(self.toast.as_ref(), |x, (toast, _)| x.child(toast.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Hsla, Palette, fluent, rgb};
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |color: Hsla| {
+            let channel = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let color = color.to_rgb();
+            0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn light_controls_and_labels_keep_readable_contrast() {
+        let c = Palette::for_mode(false);
+        for bg in [c.panel, c.hover, c.bg] {
+            for fg in [c.ink, c.muted, c.shortcut, c.shortcut_failed] {
+                assert!(contrast(fg, bg) >= 4.5);
+            }
+        }
+        assert!(contrast(c.control_border, c.panel) >= 3.);
+        assert!(contrast(c.accent, c.tint) >= 4.5);
+        for bg in [c.primary, c.primary_hover] {
+            assert!(contrast(c.on_primary, bg) >= 4.5);
+        }
+        for bg in [
+            fluent::ORANGE_PRIMARY,
+            fluent::ORANGE_TINT_10,
+            fluent::ORANGE_TINT_20,
+        ] {
+            assert!(contrast(c.ink, rgb(bg).into()) >= 4.5);
+        }
     }
 }

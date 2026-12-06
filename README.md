@@ -33,7 +33,7 @@ The main grid wraps fixed-width cards as the window changes size. Ctrl-click tog
 
 When content overflows, drag the scrollbar on the right or use the mouse wheel. The editor restores its last position, size and maximized state from the local Window.json file. Sign-in and launches without arguments honor **Start in the tray**, which defaults to off.
 
-On first use, the starter profile replaces `[\r\n]+` with a single space. An explicitly empty profile list stays empty after restart. The editor follows the Windows language preference on first launch, supports English and Korean and offers system, light and dark themes. Input menus and warnings use the selected language. Regex preview errors identify the rule by its position in the chain.
+On first use, the starter profile replaces `[\r\n]+` with a single space. An explicitly empty profile list stays empty after restart. The editor follows the Windows language preference on first launch, supports English and Korean and starts in dark mode. Selecting System or Light saves that preference for future launches and updates. Input menus and warnings use the selected language. Regex preview errors identify the rule by its position in the chain.
 
 | Task | Pattern | Replacement |
 |---|---|---|
@@ -110,4 +110,6 @@ Licensed under the [MIT license](LICENSE).
 
 ### Icon attribution
 
-The settings and add buttons use the unmodified Regular [Gear Six](https://github.com/phosphor-icons/core/blob/2b75f3ad12b420c9504ef05df8d2564a28f8500e/assets/regular/gear-six.svg) and [Plus](https://github.com/phosphor-icons/core/blob/2b75f3ad12b420c9504ef05df8d2564a28f8500e/assets/regular/plus.svg) SVGs from `@phosphor-icons/core` 2.1.1 (Copyright © 2023 Phosphor Icons). The [MIT license](src/icons/phosphor/LICENSE) is included in `ThirdPartyNotices.txt` in both installers. Only the two local SVGs are embedded in the editor.
+The settings, add and MCP copy buttons use the unmodified Regular [Gear Six](https://github.com/phosphor-icons/core/blob/2b75f3ad12b420c9504ef05df8d2564a28f8500e/assets/regular/gear-six.svg), [Plus](https://github.com/phosphor-icons/core/blob/2b75f3ad12b420c9504ef05df8d2564a28f8500e/assets/regular/plus.svg) and [Copy](https://github.com/phosphor-icons/core/blob/2b75f3ad12b420c9504ef05df8d2564a28f8500e/assets/regular/copy.svg) SVGs from `@phosphor-icons/core` 2.1.1 (Copyright © 2023 Phosphor Icons). The [MIT license](src/icons/phosphor/LICENSE) is included in `ThirdPartyNotices.txt` in both installers. Only the three local SVGs are embedded in the editor.
+
+The light palette uses [Microsoft Fluent 2 tokens](https://fluent2.microsoft.design/design-tokens) from [webLightTheme](https://github.com/microsoft/fluentui/tree/6f67915833ad9ddcf03655133dd8d9c9f4806579/packages/tokens/src) in the editor and tray notifications. The two floating buttons use the shared Fluent orange ramp in both themes. [Selected sRGB values](src/fluent.rs) are compiled into the app without a JavaScript runtime.

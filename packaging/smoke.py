@@ -130,6 +130,7 @@ def smoke(exe, folder):
     with started(command, port, folder):
         transport(port)
         assert json.loads(settings.read_bytes())["McpEnabled"] is True
+        assert tool("get_app_settings")["Theme"] == "Dark"
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
         assert len(tools) == 14
         assert tools["apply_regex_profile"]["annotations"]["readOnlyHint"]
@@ -169,12 +170,17 @@ def smoke(exe, folder):
         tool("delete_regex_chain_item", **rule)
         for i in range(13, 1, -1):
             tool("delete_regex_profile", index=i)
+        tool("set_app_setting", key="Theme", value="Light")
         print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
     assert cli(request)["output"] == "자료 검증 📚"
     with started(command, port, folder):
         assert tool("apply_regex_profile", **request)["output"] == "자료 검증 📚"
         assert tool("get_regex_groups")["groups"][0]["description"] == description
+        assert tool("get_app_settings")["Theme"] == "Light"
+        tool("set_app_setting", key="Theme", value="Default")
+        assert json.loads(settings.read_bytes())["AppBackgroundRequestedTheme"] == "Default"
+        print("Dark by default, Light on restart and System preference saved.")
         tool("upsert_regex_group", groupId=group, name="문서", description="")
         assert cli()["groups"][0]["description"] == ""
         tool("delete_regex_group", groupId=group)

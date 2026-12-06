@@ -7,6 +7,8 @@ mod data;
 mod desktop;
 mod editor;
 mod engine;
+#[path = "../../src/fluent.rs"]
+pub mod fluent;
 mod grid;
 mod keys;
 mod latest;

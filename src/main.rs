@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod countdown;
+mod fluent;
 mod icons;
 mod model;
 mod platform;
@@ -197,9 +198,14 @@ impl Editor {
             let _ = cx.update(|_, app| app.quit());
         })
         .detach();
-        Self {
+        // Match the host's saved preference on the first frame, before the
+        // initial settings and profile list arrive over the pipe.
+        let editor = Self {
             sender,
-            settings: Settings::default(),
+            settings: Settings {
+                theme: std::env::var("DELETE_NEWLINE_THEME").unwrap_or_else(|_| "Dark".into()),
+                ..Default::default()
+            },
             profiles: Vec::new(),
             form: None,
             selection: Selection::default(),
@@ -232,7 +238,9 @@ impl Editor {
             forward: Vec::new(),
             root_offset: px(0.),
             scroll: ScrollHandle::new(),
-        }
+        };
+        editor.apply_theme(window, cx);
+        editor
     }
 
     fn l(&self, english: &'static str, korean: &'static str) -> &'static str {
@@ -255,14 +263,19 @@ impl Editor {
         theme.font_size = px(14.);
         theme.radius = px(6.);
         let dark = theme.mode.is_dark();
-        // WinUI text controls sit one tone above their card, including
-        // read-only output and the disabled MCP port.
-        theme.background = rgb(if dark { 0x303030 } else { 0xf7f9fc }).into();
-        theme.muted = rgb(if dark { 0x2b2b2b } else { 0xeff3f8 }).into();
-        theme.input = rgb(if dark { 0x484848 } else { 0xd7dee7 }).into();
-        theme.ring = rgb(if dark { 0x60cdff } else { 0x0067c0 }).into();
-        theme.scrollbar_thumb = rgb(if dark { 0x858585 } else { 0x808080 }).into();
-        theme.scrollbar_thumb_hover = rgb(if dark { 0xb4b4b4 } else { 0x575757 }).into();
+        // The input element paints its own text, including placeholders and
+        // read-only results. Keep these in sync with the page palette.
+        if !dark {
+            theme.foreground = rgb(fluent::NEUTRAL_FOREGROUND_1).into();
+            theme.muted_foreground = rgb(fluent::NEUTRAL_FOREGROUND_3).into();
+        }
+        let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        theme.background = color(fluent::NEUTRAL_BACKGROUND_2, 0x303030);
+        theme.muted = color(fluent::NEUTRAL_BACKGROUND_3, 0x2b2b2b);
+        theme.input = color(fluent::NEUTRAL_STROKE_ACCESSIBLE, 0x484848);
+        theme.ring = color(fluent::BRAND_BACKGROUND, 0x60cdff);
+        theme.scrollbar_thumb = color(fluent::NEUTRAL_FOREGROUND_3, 0x858585);
+        theme.scrollbar_thumb_hover = color(fluent::NEUTRAL_FOREGROUND_2, 0xb4b4b4);
     }
 
     fn dismiss_toast(&mut self, cx: &mut Cx) {
@@ -310,7 +323,7 @@ impl Editor {
                 let port_changed = first
                     || settings.port != self.settings.port
                     || settings.mcp != self.settings.mcp;
-                let theme_changed = first || settings.theme != self.settings.theme;
+                let theme_changed = settings.theme != self.settings.theme;
                 if first || settings.ko != self.settings.ko {
                     gpui_component::set_locale(if settings.ko { "ko" } else { "en" });
                 }

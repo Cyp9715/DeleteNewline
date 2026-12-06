@@ -2,24 +2,49 @@ use super::*;
 
 struct RuleDrag(usize);
 
+const FIELD_WIDTH: f32 = 335.;
+
+// The input paints its own text, caret and selection. Inset all three at
+// once using the cached glyph layout. Let long lines scroll normally.
+fn rule_inset(width: Pixels) -> Pixels {
+    ((px(FIELD_WIDTH - 2.) - width) * 0.5).max(px(12.))
+}
+
 // Bubble through the text control first, then stop before the row can
 // start a drag. Selecting a pattern must never move its rule.
-fn rule_input(field: &Field, color: Hsla, cx: &mut Cx) -> Div {
+fn rule_input(field: &Field, color: Hsla, w: &Window, cx: &mut Cx) -> Div {
+    let font_size = cx.theme().font_size;
+    let width = match field.read(cx).text().as_str() {
+        Some("") => px(0.),
+        Some(text) if text.len() <= 512 && !text.contains(['\n', '\r']) => {
+            let mut run = w.text_style().to_run(text.len());
+            run.font = font("Consolas");
+            w.text_system()
+                .layout_line(text, font_size, &[run], None)
+                .width
+        }
+        _ => px(FIELD_WIDTH),
+    };
     text_field(field, false, cx, |x| {
-        x.font_family("Consolas").text_color(color)
+        // The input reserves another 10 px to the right of the caret.
+        x.font_family("Consolas")
+            .text_size(font_size)
+            .text_color(color)
+            .pl(rule_inset(width))
+            .pr(px(2.))
     })
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn section(text: &'static str) -> Div {
-    row().justify_end().pr(px(3.)).mb(px(2.)).child(title(text))
+    title(text).ml(px(3.)).mb(px(2.))
 }
 fn line(name: &'static str, element: impl IntoElement) -> Div {
     row()
         .justify_between()
         .gap(px(14.))
         .child(name)
-        .child(div().w(px(335.)).child(element))
+        .child(div().w(px(FIELD_WIDTH)).child(element))
 }
 
 impl Editor {
@@ -52,7 +77,11 @@ impl Editor {
                     .flex_1()
                     .bg(c.bg)
                     .border_1()
-                    .border_color(if self.recording { c.accent } else { c.border })
+                    .border_color(if self.recording {
+                        c.accent
+                    } else {
+                        c.control_border
+                    })
                     .text_color(color)
                     .child(div().truncate().child(caption.to_owned()))
                     .on_click(cx.listener(|s, _, w, cx| {
@@ -86,7 +115,7 @@ impl Editor {
             .child(line(self.l("Shortcut", "단축키"), controls))
     }
 
-    pub(super) fn details(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
+    pub(super) fn details(&self, f: &Form, w: &Window, c: Palette, cx: &mut Cx) -> Div {
         let mut rules = card(c).gap(px(6.)).child(hint(
             self.l(
                 "Regular expressions are applied in order.",
@@ -125,11 +154,11 @@ impl Editor {
                             .gap(px(5.))
                             .child(line(
                                 self.l("Regular expression", "정규식 표현"),
-                                rule_input(pattern, c.ink, cx),
+                                rule_input(pattern, c.ink, w, cx),
                             ))
                             .child(line(
                                 self.l("└  Replace with", "└  치환하기"),
-                                rule_input(replacement, c.replacement, cx),
+                                rule_input(replacement, c.replacement, w, cx),
                             )),
                     )
                     .child(
@@ -422,7 +451,7 @@ impl Editor {
                             action("url", c)
                                 .w(px(32.))
                                 .px_0()
-                                .child(icon("\u{e8c8}"))
+                                .child(svg().path(icons::COPY).size(px(18.)).text_color(c.on_primary))
                                 .when(!o.mcp, |x| x.opacity(0.4).cursor_default())
                                 .when(o.mcp, |x| {
                                     x.on_click(cx.listener(move |s, _, _, cx| {
@@ -461,5 +490,21 @@ impl Editor {
                         c.muted,
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIELD_WIDTH, px, rule_inset};
+
+    #[test]
+    fn rule_inset_centers_short_values_and_allows_overflow() {
+        for width in [0., 23., 143.5, 309.] {
+            assert_eq!(
+                px(1.) + rule_inset(px(width)) + px(width / 2.),
+                px(FIELD_WIDTH / 2.)
+            );
+        }
+        assert_eq!(rule_inset(px(1000.)), px(12.));
     }
 }

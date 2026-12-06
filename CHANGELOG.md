@@ -2,7 +2,8 @@
 
 ## 4.0.0 — 2026-12-06
 
-- Right-align editor section headings and field labels. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
+- Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and a Phosphor copy icon for the MCP address.
+- Left-align editor section headings and field labels. Center short regex patterns and replacements, with horizontal scrolling for long values. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
 - Remove the outlines from the floating controls. Hide tooltips and floating captions while dragging cards or rules.
 - Localize editor and tray warnings, input menus and startup errors in English and Korean. Identify the failing rule in preview errors and wrap longer tray messages.
 - Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons with Phosphor icons for settings and new profiles.
