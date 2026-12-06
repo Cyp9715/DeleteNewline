@@ -6,6 +6,30 @@
 
 Delete Newline applies ordered regular expressions in Rust to text. Select text in a Windows app, press a profile's shortcut, then paste. An agent can send text to the same profile and receive the result directly. Both paths share the saved profiles and the transformation engine.
 
+## CPU와 메모리 사용량 비교 (임시)
+
+2026년 12월 7일, [WinUI 3 기반 3.2.7](https://github.com/Cyp9715/DeleteNewline/releases/tag/3.2.7)과 [GPUI 기반 4.0.0](https://github.com/Cyp9715/DeleteNewline/commit/6b58eda90f0338cb3f0812917a3b430a684a80c1)을 같은 PC에서 비교했습니다. 두 버전 모두 x64 Release 빌드입니다.
+
+| 상태 | WinUI 3 CPU | GPUI CPU | WinUI 3 전용 RAM | GPUI 전용 RAM | RAM 감소율 |
+|---|---:|---:|---:|---:|---:|
+| 편집기에서 대기 | &lt;0.01% | 0.06% | 69.1 MiB | 26.5 MiB | 61.7% |
+| 창을 닫고 트레이에서 대기 | &lt;0.01% | &lt;0.01% | 65.0 MiB | 1.4 MiB | 97.8% |
+| 트레이에서 MCP 변환 300회 | 0.24% | 0.07% | 111.3 MiB | 1.5 MiB | 98.7% |
+
+편집기를 열어 둔 상태에서는 4.0의 CPU 사용률이 더 높았습니다. 트레이 대기 시 4.0은 전용 RAM을 63.6 MiB 덜 사용했습니다. 3.2.7은 창을 숨기고, 4.0은 편집기 프로세스를 종료해 트레이 호스트만 남깁니다.
+
+<details>
+<summary>측정 조건과 범위</summary>
+
+- Windows 11 Pro 26300.9974, Ryzen 7 5700X3D(논리 프로세서 16개), RAM 32 GiB, 배율 150%에서 측정했습니다. 3.2.7은 릴리스 태그 소스를 그대로 빌드해 테스트 전용 패키지로 등록했고, 4.0은 MSI에서 추출한 실행 파일을 사용했습니다.
+- 두 앱을 각각 별도의 비활성 Windows 데스크톱에서 동시에 실행했습니다. 창 내부 크기 1590 × 1101px, 다크 테마, 프로필 12개, 단축키 미지정, 알림 끔, MCP 켬으로 맞췄습니다. 창을 열거나 닫은 뒤 10초간 기다렸습니다.
+- 앱을 매번 새로 실행해 각 구간을 30초씩 3회 측정하고 중앙값을 표시했습니다. 4.0은 편집기가 열려 있을 때 호스트와 편집기를 합산했습니다.
+- [CPU 시간](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)은 사용자 모드와 커널 모드의 합을 경과 시간과 논리 프로세서 수로 나눠 PC 전체 용량 대비 사용률로 표시했습니다. 0.01% 미만의 차이는 구분하지 않았습니다.
+- [전용 RAM](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)은 1초마다 측정한 전용 작업 집합(`PrivateWorkingSetSize`)의 구간 중앙값입니다. 공유 메모리와 GPU 메모리는 제외했습니다. 감소율은 반올림 전 수치로 계산했습니다.
+- MCP는 `Alpha\r\nBeta\t\t42\n`을 512번 반복한 8 KiB 입력에서 줄바꿈과 연속된 공백·탭을 각각 공백 하나로 바꿨습니다. 워밍업 20회 후 `test_regex_chain`을 초당 10회씩 호출하고 매번 결과를 대조했습니다. 세 번의 측정에서 CPU 사용률 범위는 WinUI 3가 0.21–0.32%, GPUI가 0.03–0.11%였습니다. 시작 속도와 직접 편집할 때의 성능은 측정하지 않았습니다.
+
+</details>
+
 ## Windows에서 테스트하기
 
 1. 이전 버전이 실행 중이면 트레이 메뉴에서 **종료**를 누릅니다. 필요하면 먼저 설정을 내보내 백업합니다.
