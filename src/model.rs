@@ -287,6 +287,32 @@ mod tests {
     }
 
     #[test]
+    fn group_member_selection_excludes_other_groups_and_ungrouped_profiles() {
+        let profiles = [
+            profile(8, Some("a")),
+            profile(1, None),
+            profile(2, Some("b")),
+            profile(3, Some("a")),
+            profile(9, Some("b")),
+            profile(7, Some("a")),
+            profile(4, Some("a")),
+        ];
+        let order: Vec<_> = tiles(&profiles, &[], Some("a"))
+            .iter()
+            .map(Tile::id)
+            .collect();
+        let mut selection = Selection::default();
+        selection.single(8);
+        selection.select(&order, CardId::Profile(7), false, true);
+        assert_eq!(selection.ids, BTreeSet::from([3, 7, 8]));
+        selection.select(&order, CardId::Profile(3), true, false);
+        assert_eq!(selection.ids, BTreeSet::from([7, 8]));
+        selection.select(&order, CardId::Profile(4), true, true);
+        assert_eq!(selection.deletion_ids(&profiles), [3, 4, 7, 8]);
+        assert!(selection.groups.is_empty());
+    }
+
+    #[test]
     fn refresh_drops_missing_groups_and_hidden_selection() {
         let mut selection = Selection::default();
         selection.single(2);

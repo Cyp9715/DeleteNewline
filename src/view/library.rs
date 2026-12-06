@@ -368,7 +368,15 @@ impl Editor {
                 Tile::Folder(g, items) => self.folder_tile(g, &items, c, cx),
             });
         }
-        let grouped = self.current_group.is_some();
+        let corner = |id: &'static str, tip: &'static str| {
+            row()
+                .id(id)
+                .occlude()
+                .size(px(40.))
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        };
         col()
             .relative()
             .min_h_0()
@@ -381,7 +389,6 @@ impl Editor {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(18.))
-                    .pb(px(98.))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
                             s.selection = Selection::default();
@@ -415,37 +422,23 @@ impl Editor {
                     })
                     .child(cards),
             )
-            .when(!empty && grouped, |x| {
-                x.child(
-                    row()
-                        .id("move-out")
-                        .absolute()
-                        .bottom(px(26.))
-                        .left(px(18.))
-                        .h(px(44.))
-                        .px(px(16.))
-                        .gap(px(8.))
-                        .rounded(px(6.))
-                        .text_color(c.muted)
-                        .bg(c.panel)
-                        .border_1()
-                        .border_color(c.border)
-                        .text_size(px(13.))
-                        .child(icon("\u{e8a7}"))
-                        .child(self.l("Drop here to move out", "여기에 놓아 그룹에서 꺼내기"))
-                        .drag_over::<ProfileDrag>(move |x, _, _, _| {
-                            x.bg(c.tint).text_color(c.accent).border_color(c.accent)
-                        })
-                        .on_drop(
-                            cx.listener(|s, drag: &ProfileDrag, _, cx| s.drop_into(drag, None, cx)),
-                        ),
-                )
-            })
+            // Keep floating controls outside the scrollable content. Only the
+            // individual controls intercept clicks over the cards.
+            .child(
+                corner("settings", self.l("Settings", "설정"))
+                    .absolute()
+                    .left(px(12.))
+                    .bottom(px(2.))
+                    .text_color(c.muted)
+                    .hover(move |x| x.text_color(c.accent))
+                    .child(icon("\u{e713}").text_size(px(17.)))
+                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
+            )
             .child(
                 row()
                     .absolute()
-                    .bottom(px(24.))
-                    .right(px(24.))
+                    .bottom(px(2.))
+                    .right(px(12.))
                     .gap(px(12.))
                     .when(!self.selection.is_empty(), |x| {
                         let count = self.selection.len();
@@ -474,23 +467,10 @@ impl Editor {
                                 ),
                         )
                     })
-                    .child({
-                        let tip = self.l("Settings", "설정");
-                        small("settings", "\u{e713}", c)
-                            .occlude()
-                            .size(px(40.))
-                            .bg(c.panel)
-                            .border_1()
-                            .border_color(c.border)
-                            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-                            .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx)))
-                    })
                     .child(
-                        action("add", c)
-                            .occlude()
-                            .size(px(56.))
-                            .rounded_full()
-                            .shadow_md()
+                        corner("add", self.l("Add profile", "프로필 추가"))
+                            .text_color(c.accent)
+                            .hover(move |x| x.text_color(c.ink))
                             .child(icon("\u{e710}").text_size(px(20.)))
                             .on_click(cx.listener(|s, _, _, _| {
                                 s.send(json!({"op":"new","group":s.current_group}))
@@ -598,10 +578,17 @@ impl Editor {
                 let one_group = (self.selection.len() == 1)
                     .then(|| self.selection.groups.first().cloned())
                     .flatten();
+                let can_move_out = profiles_only && self.current_group.is_some();
+                let can_edit = profiles_only && self.selection.ids.len() == 1;
+                let rows = 1
+                    + usize::from(can_edit)
+                    + usize::from(can_move_out)
+                    + usize::from(profiles_only)
+                    + usize::from(one_group.is_some());
                 let delete = if one_group.is_some() {
                     self.l("Delete group", "그룹 삭제")
                 } else if profiles_only {
-                    self.l("Remove", "삭제")
+                    self.l("Delete", "삭제")
                 } else {
                     self.l("Delete selection", "선택 항목 삭제")
                 };
@@ -609,11 +596,11 @@ impl Editor {
                     surface
                         .absolute()
                         .left(pos.x.min(size.width - px(190.)))
-                        .top(pos.y.min(size.height - px(134.)))
+                        .top(pos.y.min(size.height - px(16. + 36. * rows as f32)))
                         .w(px(178.))
                         .p(px(5.))
                         .gap_1()
-                        .when(profiles_only && self.selection.ids.len() == 1, |x| {
+                        .when(can_edit, |x| {
                             x.child(
                                 button("edit", c)
                                     .justify_start()
@@ -637,6 +624,15 @@ impl Editor {
                                         s.remove_group(&id, w, cx);
                                         cx.notify();
                                     })),
+                            )
+                        })
+                        .when(can_move_out, |x| {
+                            x.child(
+                                button("remove-from-group", c)
+                                    .justify_start()
+                                    .child(icon("\u{e8a7}"))
+                                    .child(self.l("Remove from group", "그룹에서 꺼내기"))
+                                    .on_click(cx.listener(|s, _, w, cx| s.assign(None, w, cx))),
                             )
                         })
                         .when(profiles_only, |x| {

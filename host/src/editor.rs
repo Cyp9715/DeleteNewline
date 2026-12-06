@@ -248,6 +248,42 @@ mod tests {
         assert_eq!(v["output"], "a b");
     }
     #[test]
+    fn moving_selected_members_out_keeps_rules_hotkeys_and_other_members() {
+        let mut s = Settings::default();
+        let g = s.upsert_group(None, "Docs").unwrap();
+        let mut starter = s.starter();
+        starter.group_id = Some(g);
+        let first = starter.id;
+        s.put(None, starter).unwrap();
+        let middle = change(&mut s, "new", &json!({"group":g}))
+            .unwrap()
+            .focus
+            .unwrap();
+        let last = change(&mut s, "new", &json!({"group":g}))
+            .unwrap()
+            .focus
+            .unwrap();
+        let mut expected = serde_json::to_value(&s).unwrap();
+        for index in [0, 2] {
+            expected["RegexCollection"][index]
+                .as_object_mut()
+                .unwrap()
+                .remove("GroupId");
+        }
+        change(&mut s, "assign", &json!({"ids":[first,last],"group":null})).unwrap();
+        assert_eq!(serde_json::to_value(&s).unwrap(), expected);
+        assert_eq!(s.profiles[1].id, middle);
+        assert_eq!(s.profiles[1].group_id, Some(g));
+        assert!(s.profiles[0].group_id.is_none() && s.profiles[2].group_id.is_none());
+        assert!(s.profiles[0].hotkey.assigned());
+        assert_eq!(
+            engine::transform("a\nb".into(), s.profiles[0].rules()).unwrap(),
+            "a b"
+        );
+        s.validate().unwrap();
+    }
+
+    #[test]
     fn deleting_groups_and_profiles_preserves_the_other_groups_and_order() {
         let mut s = Settings::default();
         let a = s.upsert_group(None, "A").unwrap();
