@@ -12,12 +12,12 @@ Delete Newline applies ordered regular expressions in Rust to text. Select text 
 2. Windows 11 24H2 이상 x64에서 `DeleteNewline-4.0.0-x64.msi`를 실행합니다. 로컬 테스트용 서명 전 빌드이며 기존 4.0.0 MSI와 같은 버전으로 교체할 수 있습니다.
 3. 기존 4.0.0 MSI의 프로필과 설정은 유지됩니다. 설정은 오른쪽 위 톱니바퀴로 엽니다. Store 버전에서 내보낸 설정은 **가져오기**로 불러옵니다.
 4. 새로 시작하면 텍스트 두 줄을 선택하고 **Alt+F1**을 누른 뒤 붙여넣어 보세요. 줄바꿈이 공백 한 칸으로 바뀝니다.
-5. 카드를 두 번 클릭하거나 선택한 뒤 Enter를 눌러 편집합니다. 프로필 카드를 다른 카드 중앙에 놓으면 그룹이 생깁니다. 기존 그룹 카드에도 놓을 수 있습니다. Ctrl 또는 Shift로 여러 장을 선택해 함께 옮기거나 카드 좌우 가장자리로 끌어 순서만 바꿀 수 있습니다. 그룹을 클릭해 열고 연필 아이콘으로 이름을 바꿉니다. 프로필을 **전체**로 끌어 꺼내거나 **그룹 해제**로 멤버 전체를 꺼냅니다.
+5. 오른쪽 아래 **+**로 프로필을 만들고 카드를 두 번 클릭해 편집합니다. 프로필 카드를 다른 카드 중앙에 놓으면 그룹이 생깁니다. 기존 그룹 카드에도 놓을 수 있습니다. Ctrl 또는 Shift로 여러 장을 선택해 함께 옮기거나 카드 좌우 가장자리로 끌어 순서만 바꿀 수 있습니다. 그룹을 클릭해 열고 연필 아이콘으로 이름을 바꿉니다. 프로필을 **전체**로 끌어 꺼내거나 **그룹 해제**로 멤버 전체를 꺼냅니다.
 6. 편집 창을 닫아도 트레이에서 단축키가 작동합니다. 완전히 종료하려면 트레이 메뉴의 종료를 사용합니다.
 
 ## Profiles and rules
 
-Select **New profile** to start editing immediately. Double-click a profile or select it and press Enter to edit its name, description, shortcut, rules and test input. Drag rules to reorder them. Drop one profile onto another to group them, or onto a group card to join it. Ctrl and Shift allow multi-selection. Drop on the left or right edge of a profile to reorder it. Click a group to open it, rename it with the pencil, or drag members to **All** to move them out. Ungrouping preserves every rule and shortcut. Each profile belongs to at most one group. Applying a profile runs only its own rules.
+Use **+** in the lower right to create a profile. Double-click a profile to edit its name, description, shortcut, rules and test input. Drag rules to reorder them. Drop one profile onto another to group them, or onto a group card to join it. Ctrl and Shift allow multi-selection. Drop on the left or right edge of a profile to reorder it. Click a group to open it, rename it with the pencil, or drag members to **All** to move them out. Ungrouping preserves every rule and shortcut. Each profile belongs to at most one group. Applying a profile runs only its own rules.
 
 On first use, the starter profile replaces `[\r\n]+` with a single space. An explicitly empty profile list stays empty after restart. The editor follows the Windows language preference on first launch, supports English and Korean and offers system, light and dark themes.
 

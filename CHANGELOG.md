@@ -5,7 +5,7 @@
 - Drop profiles onto one another to create a group, or onto a collapsed group to add them. Move several profiles in one operation. Remove the search and group creation controls.
 - Use short Import and Export labels. Keep the port and toggle visible on narrow settings pages. Enable the loopback MCP server by default and preserve existing preferences.
 - Move the tray host, global hotkeys, clipboard, settings, MCP server and offline command to Rust. Remove the managed runtime from the installer. Check imported patterns for differences in .NET-only syntax and Unicode matching.
-- Open directly on a responsive GPUI profile grid. Only show selection actions when needed. Place sample input and output side by side on wider screens and stack them on narrow screens.
+- Keep the original GPUI profile cards, editor and settings layout. Remove the sidebar and the redundant heading above the profile list.
 - Move Settings to the top-right gear. Maintain the bundled Codex skill automatically without adding controls to Settings.
 - Close the editor process when the window closes. Keep an event-driven Windows tray host for shortcuts and the optional local MCP server.
 - Remove the screen capture and optical character recognition components, settings and MCP tools.

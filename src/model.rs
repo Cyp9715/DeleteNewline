@@ -64,19 +64,8 @@ impl ProfileDrag {
     }
 }
 
-pub const CARD_GAP: f32 = 12.;
-pub const COMPACT: f32 = 620.;
-
-pub fn content_width(viewport: f32, limit: f32) -> f32 {
-    let gutters = if viewport < COMPACT { 28. } else { 44. };
-    (viewport - gutters).clamp(1., limit)
-}
-
-// Use logical pixels and reserve the fractional remainder. Rounding up at
-// non-integer Windows display scales must not wrap just the last tile.
-pub fn card_width(content: f32) -> f32 {
-    let columns = ((content + CARD_GAP) / (260. + CARD_GAP)).floor().max(1.);
-    ((content + CARD_GAP) / columns - CARD_GAP).floor()
+pub fn stack_mcp_controls(width: f32) -> bool {
+    width < 770.
 }
 
 pub enum Tile<'a> {
@@ -188,24 +177,12 @@ mod tests {
         assert_eq!(drag.ids(), &[3, 7, 9]);
     }
     #[test]
-    fn cards_fit_without_sidebar_at_every_supported_width() {
-        for viewport in 460..=2500 {
-            for fraction in [0., 0.25, 0.5, 0.75] {
-                let usable = content_width(viewport as f32 + fraction, 1140.);
-                let width = card_width(usable);
-                let columns = ((usable + CARD_GAP) / (width + CARD_GAP)).floor();
-                let rest = usable - (columns * width + (columns - 1.) * CARD_GAP);
-                assert!((260.0..532.0).contains(&width));
-                assert!(rest >= 0. && rest < columns);
-            }
-        }
-    }
-    #[test]
-    fn compact_layout_keeps_the_port_and_toggles_visible() {
-        let narrow = content_width(480., 720.);
-        assert!(narrow < COMPACT);
-        assert!(narrow - 36. > 120. + 104. + 40. + 2. * 12.);
-        assert!(content_width(920., 720.) >= COMPACT);
+    fn narrow_mcp_card_keeps_controls_on_the_title_row() {
+        assert!(stack_mcp_controls(720.));
+        assert!(stack_mcp_controls(769.));
+        assert!(!stack_mcp_controls(770.));
+        assert!(!stack_mcp_controls(810.));
+        assert!(!stack_mcp_controls(1060.));
     }
     #[test]
     fn collapsed_groups_appear_once_and_empty_agent_groups_are_drop_targets() {

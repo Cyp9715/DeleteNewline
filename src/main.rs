@@ -27,7 +27,6 @@ struct Form {
     rules: Vec<(Field, Field)>,
     result: String,
     error: Option<String>,
-    preview_seq: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,7 +80,7 @@ fn field(
     cx.new(|cx| {
         let state = InputState::new(window, cx).placeholder(placeholder);
         let state = if multiline {
-            state.multi_line(true).rows(12).soft_wrap(true)
+            state.multi_line(true).rows(12).soft_wrap(false)
         } else {
             state
         };
@@ -89,14 +88,8 @@ fn field(
     })
 }
 
-fn editable(
-    value: &str,
-    placeholder: &'static str,
-    multiline: bool,
-    window: &mut Window,
-    cx: &mut Cx,
-) -> Field {
-    let state = field(value, placeholder, multiline, window, cx);
+fn editable(value: &str, multiline: bool, window: &mut Window, cx: &mut Cx) -> Field {
+    let state = field(value, "", multiline, window, cx);
     cx.subscribe_in(&state, window, |this, _, evt, _, cx| {
         if matches!(evt, InputEvent::Change) {
             this.changed(cx);
@@ -106,22 +99,10 @@ fn editable(
     state
 }
 
-fn rule_fields(rule: &Rule, ko: bool, window: &mut Window, cx: &mut Cx) -> (Field, Field) {
+fn rule_fields(rule: &Rule, window: &mut Window, cx: &mut Cx) -> (Field, Field) {
     (
-        editable(
-            &rule.pattern,
-            if ko { "찾을 패턴" } else { "Pattern" },
-            false,
-            window,
-            cx,
-        ),
-        editable(
-            &rule.replacement,
-            if ko { "바꿀 내용" } else { "Replacement" },
-            false,
-            window,
-            cx,
-        ),
+        editable(&rule.pattern, false, window, cx),
+        editable(&rule.replacement, false, window, cx),
     )
 }
 
@@ -223,8 +204,7 @@ impl Editor {
         let theme = Theme::global_mut(cx);
         theme.font_family = "Segoe UI".into();
         theme.font_size = px(14.);
-        theme.radius = px(7.);
-        view::tune_theme(theme);
+        theme.radius = px(6.);
     }
 
     fn message(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Cx) {
@@ -286,17 +266,9 @@ impl Editor {
                         .any(|p| p.id == *id && p.group == self.current_group)
                 });
                 if let Some(id) = focus {
+                    self.page = Page::Grid;
+                    self.selection.single(id);
                     self.grid_scroll.scroll_to_bottom();
-                    self.open(id, w, cx);
-                    if let Some(form) = &self.form {
-                        let name = form.name.clone();
-                        name.update(cx, |s, cx| s.focus(w, cx));
-                        w.on_next_frame(move |w, cx| {
-                            if name.read(cx).focus_handle(cx).is_focused(w) {
-                                w.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
-                            }
-                        });
-                    }
                 } else if self.page == Page::Detail
                     && !self.profiles.iter().any(|p| Some(p.id) == current)
                 {
@@ -338,7 +310,6 @@ impl Editor {
                 if let Some(form) = &mut self.form
                     && form.id == id
                 {
-                    form.preview_seq = Some(seq);
                     form.error = error;
                     form.result = output.unwrap_or_default();
                     let display = form.result.replace("\r\n", "\n").replace('\r', "\n");
@@ -380,24 +351,13 @@ impl Editor {
         };
         self.form = Some(Form {
             id,
-            name: editable(&p.name, self.l("Profile name", "프로필 이름"), false, w, cx),
-            note: editable(&p.note, self.l("Optional", "선택 사항"), false, w, cx),
-            input: editable(
-                &p.input,
-                self.l("Type or paste text", "텍스트를 입력하거나 붙여넣으세요"),
-                true,
-                w,
-                cx,
-            ),
+            name: editable(&p.name, false, w, cx),
+            note: editable(&p.note, false, w, cx),
+            input: editable(&p.input, true, w, cx),
             output: field("", "", true, w, cx),
-            rules: p
-                .rules
-                .iter()
-                .map(|r| rule_fields(r, self.settings.ko, w, cx))
-                .collect(),
+            rules: p.rules.iter().map(|r| rule_fields(r, w, cx)).collect(),
             result: String::new(),
             error: None,
-            preview_seq: None,
         });
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.seq += 1;
@@ -445,14 +405,6 @@ impl Editor {
         }
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
-    }
-
-    fn edit_selection(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.selection.ids.len() == 1
-            && let Some(id) = self.selection.ids.first().copied()
-        {
-            self.open(id, w, cx);
-        }
     }
 
     fn open(&mut self, id: u64, w: &mut Window, cx: &mut Cx) {
@@ -583,12 +535,6 @@ impl Editor {
             }
             self.notice = None;
             cx.notify();
-        } else if key == "enter"
-            && self.root.is_focused(w)
-            && self.page == Page::Grid
-            && self.selection.ids.len() == 1
-        {
-            self.edit_selection(w, cx);
         } else if key == "delete"
             && self.root.is_focused(w)
             && self.page == Page::Grid
@@ -731,14 +677,14 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(920.), px(628.)), cx);
+        let bounds = Bounds::centered(None, size(px(1060.), px(734.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Delete Newline 4.0".into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.), px(410.))),
+            window_min_size: Some(size(px(810.), px(540.))),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
