@@ -2,6 +2,8 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Allow the desktop and MCP to save settings while the CLI reads an earlier snapshot. Keep the previous settings if another program blocks replacement.
+- Show the editor process as GPUI in Task Manager. Keep the window title and tray host name as Delete Newline.
 - Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and rounded Lucide icons for settings, add and MCP copy.
 - Left-align editor section headings and field labels. Center short regex patterns and replacements, with horizontal scrolling for long values. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
 - Remove the outlines from the floating controls. Hide tooltips and floating captions while dragging cards or rules.

@@ -15,6 +15,7 @@ use std::{
     },
 };
 use uuid::Uuid;
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
@@ -665,7 +666,15 @@ impl Settings {
                 )
             } == 0
             {
-                return Err(std::io::Error::last_os_error().into());
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+                    return Err(error.into());
+                }
+                // MoveFileExW can reject an open destination even when CLI
+                // readers allow FILE_SHARE_DELETE. Rust's Windows rename
+                // supports FileRenameInfoEx, keeping those readers on the
+                // old file while new opens see the fully flushed snapshot.
+                fs::rename(&temp, path)?;
             }
             Ok(())
         })();
@@ -725,6 +734,58 @@ mod tests {
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+
+    #[test]
+    fn save_publishes_new_settings_while_a_cli_reader_keeps_the_old_snapshot() {
+        use std::io::Read;
+
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let path = dir.join("Settings.json");
+        let mut settings = Settings::default();
+        settings.save(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        // Use the same Windows sharing flags as fs::read in Settings::load.
+        let mut reader = fs::File::open(&path).unwrap();
+        settings.theme = "Light".into();
+        let saved = settings.save(&path);
+        let mut snapshot = Vec::new();
+        reader.read_to_end(&mut snapshot).unwrap();
+        drop(reader);
+        let current = Settings::load(&path, false).unwrap().0;
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+
+        saved.unwrap();
+        assert_eq!(snapshot, before);
+        assert_eq!(current.theme, "Light");
+    }
+
+    #[test]
+    fn save_respects_a_reader_that_denies_replacement_and_recovers_after_close() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let path = dir.join("Settings.json");
+        let mut settings = Settings::default();
+        settings.save(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        settings.theme = "Light".into();
+        let blocked = settings.save(&path);
+        drop(lock);
+        assert!(blocked.is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path, false).unwrap().0.theme, "Light");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap(); // No abandoned temporary files.
+    }
+
     #[test]
     fn import_rejects_duplicates_and_partial_updates() {
         let file = std::env::temp_dir().join(Uuid::new_v4().to_string());

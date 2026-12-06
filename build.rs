@@ -4,7 +4,7 @@ fn main() {
         .set_icon("Delete Newline/Assets/favicon_64x64.ico")
         .set("ProductName", "Delete Newline")
         .set("CompanyName", "Cyp Soft")
-        .set("FileDescription", "Delete Newline · GPUI")
+        .set("FileDescription", "GPUI")
         .compile()
         .expect("Windows SDK resource compiler");
 }
