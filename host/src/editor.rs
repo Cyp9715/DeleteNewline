@@ -87,7 +87,7 @@ impl Editor {
         Ok(())
     }
 }
-pub fn state(s: &Settings, skill: &str, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> Value {
+pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> Value {
     let mut seen = HashSet::new();
     let profiles=s.profiles.iter().map(|p|json!({
         "id":p.id,"group":p.group_id,"name":p.hotkey_name,"note":p.hotkey_comment,
@@ -97,7 +97,7 @@ pub fn state(s: &Settings, skill: &str, focus: Option<u64>, failed: impl Fn(Key)
     })).collect::<Vec<_>>();
     json!({"kind":"state","focus":focus,"profiles":profiles,
         "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name})).collect::<Vec<_>>(),
-        "settings":{"skill":skill,"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
+        "settings":{"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
             "startup":s.startup,"notify":s.notification,"mcp":s.mcp,"port":s.port}})
 }
 fn indices(s: &Settings, a: &Value) -> Result<Vec<usize>> {
@@ -197,10 +197,9 @@ mod tests {
         let p = &s.profiles[0];
         assert_eq!(p.sample(), "a\r\nb");
         assert_eq!(engine::transform(p.sample(), p.rules()).unwrap(), "a b");
-        assert_eq!(
-            state(&s, "installed", Some(id), |_| false)["profiles"][0]["input"],
-            "a\nb"
-        );
+        let message = state(&s, Some(id), |_| false);
+        assert_eq!(message["profiles"][0]["input"], "a\nb");
+        assert!(message["settings"].get("skill").is_none());
         let v = crate::agent::read(
             &s,
             "apply_regex_profile",

@@ -242,30 +242,18 @@ pub fn install_skill() -> Result<()> {
     );
     Ok(())
 }
-pub fn skill_status(dir: &Path) -> &'static str {
+pub fn maintain_skill(dir: &Path) -> Result<()> {
     let marker = dir.join("skill-v4.installed");
-    if !marker.exists() {
-        if install_skill().is_err() {
-            return "unavailable";
-        }
-        let _ = fs::write(marker, "4-rust");
-    } else if fs::read_to_string(&marker).as_deref().ok() != Some("4-rust") {
-        // A previously removed skill stays removed across a Store upgrade.
-        if let Ok(dest) = skill_dir()
-            && dest.is_dir()
-            && install_skill().is_err()
-        {
-            return "unavailable";
-        }
-        let _ = fs::write(marker, "4-rust");
+    if fs::read_to_string(&marker).as_deref().ok() == Some("4-rust") {
+        return Ok(());
     }
-    if skill_dir()
-        .is_ok_and(|d| d.join("SKILL.md").is_file() && d.join("Invoke-DeleteNewline.ps1").is_file())
-    {
-        "installed"
-    } else {
-        "missing"
+    // Existing guides are refreshed only when untouched. A deliberately
+    // removed skill stays removed on subsequent Store launches.
+    if !marker.try_exists()? || skill_dir()?.is_dir() {
+        install_skill()?;
     }
+    fs::write(marker, "4-rust")?;
+    Ok(())
 }
 
 #[cfg(test)]

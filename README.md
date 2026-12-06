@@ -10,14 +10,14 @@ Delete Newline applies ordered regular expressions in Rust to text. Select text 
 
 1. 이전 버전이 실행 중이면 트레이 메뉴에서 **종료**를 누릅니다. 필요하면 먼저 설정을 내보내 백업합니다.
 2. Windows 11 24H2 이상 x64에서 `DeleteNewline-4.0.0-x64.msi`를 실행합니다. 로컬 테스트용 서명 전 빌드이며 기존 4.0.0 MSI와 같은 버전으로 교체할 수 있습니다.
-3. MSI로 설치한 4.0.0의 프로필과 설정은 그대로 사용합니다. Store 버전에서 옮길 때는 **설정 → 가져오기**를 사용합니다.
+3. 기존 4.0.0 MSI의 프로필과 설정은 유지됩니다. 설정은 오른쪽 위 톱니바퀴로 엽니다. Store 버전에서 내보낸 설정은 **가져오기**로 불러옵니다.
 4. 새로 시작하면 텍스트 두 줄을 선택하고 **Alt+F1**을 누른 뒤 붙여넣어 보세요. 줄바꿈이 공백 한 칸으로 바뀝니다.
-5. 프로필 카드를 다른 카드 중앙에 놓으면 그룹이 생깁니다. 기존 그룹 카드에도 놓을 수 있습니다. Ctrl 또는 Shift로 여러 장을 선택해 함께 옮기거나 카드 좌우 가장자리로 끌어 순서만 바꿀 수 있습니다. 그룹을 클릭해 열고 연필 아이콘으로 이름을 바꿉니다. 프로필을 **전체**로 끌어 꺼내거나 **그룹 해제**로 멤버 전체를 꺼냅니다.
+5. 카드를 두 번 클릭하거나 선택한 뒤 Enter를 눌러 편집합니다. 프로필 카드를 다른 카드 중앙에 놓으면 그룹이 생깁니다. 기존 그룹 카드에도 놓을 수 있습니다. Ctrl 또는 Shift로 여러 장을 선택해 함께 옮기거나 카드 좌우 가장자리로 끌어 순서만 바꿀 수 있습니다. 그룹을 클릭해 열고 연필 아이콘으로 이름을 바꿉니다. 프로필을 **전체**로 끌어 꺼내거나 **그룹 해제**로 멤버 전체를 꺼냅니다.
 6. 편집 창을 닫아도 트레이에서 단축키가 작동합니다. 완전히 종료하려면 트레이 메뉴의 종료를 사용합니다.
 
 ## Profiles and rules
 
-Double-click a profile to edit its name, description, shortcut, rules and test input. Drag rules to reorder them. Drop one profile onto another to group them, or onto a group card to join it. Ctrl and Shift allow multi-selection. Drop on the left or right edge of a profile to reorder it. Click a group to open it, rename it with the pencil, or drag members to **All** to move them out. Ungrouping preserves every rule and shortcut. Each profile belongs to at most one group. Applying a profile runs only its own rules.
+Select **New profile** to start editing immediately. Double-click a profile or select it and press Enter to edit its name, description, shortcut, rules and test input. Drag rules to reorder them. Drop one profile onto another to group them, or onto a group card to join it. Ctrl and Shift allow multi-selection. Drop on the left or right edge of a profile to reorder it. Click a group to open it, rename it with the pencil, or drag members to **All** to move them out. Ungrouping preserves every rule and shortcut. Each profile belongs to at most one group. Applying a profile runs only its own rules.
 
 On first use, the starter profile replaces `[\r\n]+` with a single space. An explicitly empty profile list stays empty after restart. The editor follows the Windows language preference on first launch, supports English and Korean and offers system, light and dark themes.
 
@@ -28,13 +28,13 @@ On first use, the starter profile replaces `[\r\n]+` with a single space. An exp
 | Format a date | `(\d{4})/(\d{2})/(\d{2})` | `$1-$2-$3` |
 | Remove paired bold markers | `\*\*(.+?)\*\*` | `$1` |
 
-The Rust engine uses `fancy-regex` with multiline anchors, lookarounds and backreferences. Replacement strings support escapes such as `\n` and `\t`, numbered and named captures (`$1`, `${name}`), `$` and `Rules run in sequence with `RegexOptions.Multiline`. Replacements pass through `Regex.Unescape` and support captures such as `$1`, tabs and newlines. Empty patterns are skipped. The engine uses a 250 ms match timeout and checks a two-second budget between rules. A failure leaves the copied source text intact. A valid empty result is allowed. The editor preserves the sample's line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.`. Empty patterns are skipped and a valid result can be empty. The editor preserves sample line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.
+The Rust engine uses `fancy-regex` with multiline anchors, lookarounds and backreferences. Replacements support escapes such as `\n` and `\t`, capture references such as `$1`, `${name}` and `$&`, and `$$` for a literal dollar sign. Empty patterns are skipped and a valid result can be empty. The editor preserves sample line endings and uses CRLF for new samples. Hotkeys and agent calls process the supplied text directly.
 
 Test imported rules on examples before use. The engine matches Unicode scalar values, so patterns such as `.` may differ from UTF-16 matching for emoji. Some .NET-specific syntax, including balancing groups, is unsupported. There is no automatic fallback. Errors stop the chain before clipboard publication. Limits include 500,000 backtracking steps per search and a 64 MiB result size. The engine checks the 250 ms search and two-second chain budgets between operations. These checks cannot interrupt an individual running search.
 
 ## Codex and local automation
 
-The MSI installs [the bundled skill](skill/DeleteNewline/SKILL.md) in `%USERPROFILE%\.agents\skills\DeleteNewline`. First launch also checks the skill once. An upgrade refreshes the previous unmodified 4.0 guide. Personal edits are preserved. Use **Settings → Codex skill** to restore it after removing the folder. The installer does not change the user's MCP client configuration.
+The MSI installs [the bundled skill](skill/DeleteNewline/SKILL.md) in `%USERPROFILE%\.agents\skills\DeleteNewline`. First launch also checks the skill once. An upgrade refreshes the previous unmodified 4.0 guide. Personal edits are preserved. Skill maintenance runs in the background. To restore a removed folder manually, run the installed executable with `--install-skill`. The installer does not change the user's MCP client configuration.
 
 The PowerShell helper uses UTF-8 JSON over redirected standard input and output. It works with the desktop app closed. The saved profile catalog includes names, comments, groups, indices and rule counts. The helper never sends keystrokes or writes to the clipboard.
 

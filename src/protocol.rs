@@ -29,8 +29,6 @@ pub struct Group {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    #[serde(default)]
-    pub skill: String,
     pub ko: bool,
     pub theme: String,
     pub top: bool,

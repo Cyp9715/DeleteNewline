@@ -56,7 +56,6 @@ struct Host {
     isolated: bool,
     settings: Arc<Settings>,
     published: Arc<RwLock<Arc<Settings>>>,
-    skill: &'static str,
     bus: Bus,
     inbox: Receiver<Event>,
     server: Option<Server>,
@@ -136,7 +135,7 @@ impl Host {
     }
     fn state(&self, focus: Option<u64>) {
         if let Some(e) = &self.editor {
-            e.send(editor::state(&self.settings, self.skill, focus, |k| {
+            e.send(editor::state(&self.settings, focus, |k| {
                 self.window.failed(k)
             }))
         }
@@ -188,14 +187,6 @@ impl Host {
                 }
             }
             "preview" => return self.preview(a),
-            "installSkill" => {
-                ensure!(
-                    !self.isolated,
-                    "Skill installation is disabled in isolated mode."
-                );
-                os::install_skill()?;
-                self.skill = "installed";
-            }
             "export" => {
                 self.settings.save(Path::new(agent::string(a, "path")?))?;
                 self.send(json!({"kind":"info","message":self.settings.l("Settings exported.","설정을 내보냈습니다.")}));
@@ -375,11 +366,10 @@ pub fn run(dir: &Path, isolated: bool) -> Result<()> {
     if dirty {
         settings.save(&file)?;
     }
-    let skill = if isolated {
-        "missing"
-    } else {
-        os::skill_status(dir)
-    };
+    if !isolated {
+        // A failed skill refresh must not block hotkeys or the editor.
+        let _ = os::maintain_skill(dir);
+    }
     let (tx, inbox) = mpsc::sync_channel(128);
     let bus = Bus {
         hwnd: window.hwnd as usize,
@@ -393,7 +383,6 @@ pub fn run(dir: &Path, isolated: bool) -> Result<()> {
         isolated,
         settings,
         published,
-        skill,
         bus,
         inbox,
         server: None,
