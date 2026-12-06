@@ -35,10 +35,11 @@ pub struct Editor {
     previews: Latest<Preview>,
 }
 impl Editor {
-    pub fn open(bus: Bus, epoch: u64) -> Result<Self> {
+    pub fn open(bus: Bus, epoch: u64, placement: &std::path::Path) -> Result<Self> {
         let dir = os::exe_dir()?;
         let mut child = Command::new(dir.join("delete-newline-editor.exe"))
             .current_dir(dir)
+            .env("DELETE_NEWLINE_WINDOW_FILE", placement)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -191,9 +192,17 @@ fn delete_selection(s: &mut Settings, a: &Value) -> Result<()> {
         Card::Profile(id) => !ids.contains(id),
         Card::Group(id) => !groups.contains(id),
     });
+    let emptied = s
+        .profiles
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .filter_map(|p| p.group_id)
+        .filter(|id| !groups.contains(id))
+        .collect();
     s.profiles.retain(|p| !ids.contains(&p.id));
     s.groups.retain(|g| !groups.contains(&g.id));
     s.place_groups(&cards);
+    s.remove_emptied_groups(emptied);
     Ok(())
 }
 
@@ -237,15 +246,24 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
             edit.focus = Some(p.id);
             s.put(None, p)?;
         }
-        "shortcut" | "edit" => {
+        "shortcut" | "edit" | "metadata" => {
             let i = s.index(number(a, "id")?)?;
             let mut p = (*s.profiles[i]).clone();
-            if op == "shortcut" {
+            if op == "metadata" {
+                p.regex_name = string(a, "name")?.trim().into();
+                ensure!(
+                    !p.regex_name.is_empty(),
+                    s.l("Enter a name.", "이름을 입력하세요.")
+                );
+                p.description = string(a, "note")?.into();
+                p.group_id = group()?;
+            }
+            if op == "shortcut" || (op == "metadata" && !a["key"].is_null()) {
                 p.hotkey = Key {
                     key: number(a, "key")?.try_into()?,
                     modifiers: number(a, "modifiers")?.try_into()?,
                 };
-            } else {
+            } else if op == "edit" {
                 p.regex_name = string(a, "name")?.into();
                 p.description = string(a, "note")?.into();
                 p.set_sample(string(a, "input")?);
@@ -403,10 +421,82 @@ mod tests {
         assert_eq!(s.profiles[1].group_id, Some(keep));
         s.validate().unwrap();
         change(&mut s, "delete", &json!({"ids":[ids[2]]})).unwrap();
-        assert_eq!(s.groups.len(), 1);
-        change(&mut s, "delete", &json!({"groups":[keep],"ids":[]})).unwrap();
+        assert!(s.groups.is_empty());
+        let empty = s.upsert_group(None, "New", None).unwrap();
+        change(&mut s, "delete", &json!({"groups":[empty],"ids":[]})).unwrap();
         assert!(s.groups.is_empty());
         assert_eq!(s.profiles[0].id, ids[0]);
+    }
+
+    #[test]
+    fn metadata_is_atomic_and_keeps_rules_when_a_profile_changes_groups() {
+        let mut s = Settings::default();
+        let old = s.upsert_group(None, "Old", None).unwrap();
+        let next = s.upsert_group(None, "Next", None).unwrap();
+        let empty = s.upsert_group(None, "Reserved", None).unwrap();
+        s.put(None, s.starter()).unwrap();
+        let id = change(&mut s, "new", &json!({"group":old}))
+            .unwrap()
+            .focus
+            .unwrap();
+        change(&mut s,"edit",&json!({"id":id,"name":"A","note":"Old","rules":[{"pattern":"a","replacement":"b"}],"input":"a"})).unwrap();
+        let before = state(&s, None, |_| false);
+        let mut request =
+            json!({"id":id,"name":"B","note":"Description","group":next,"key":112,"modifiers":2});
+        assert!(change(&mut s, "metadata", &request).is_err());
+        assert_eq!(state(&s, None, |_| false), before);
+        request["key"] = json!(113);
+        let edit = change(&mut s, "metadata", &request).unwrap();
+        assert_eq!(edit.strict.unwrap().display(), "Alt + F2");
+        let p = &s.profiles[1];
+        assert_eq!((p.id, p.group_id), (id, Some(next)));
+        assert_eq!(p.regex_name, "B");
+        assert_eq!(p.description, "Description");
+        assert_eq!(engine::transform(p.sample(), p.rules()).unwrap(), "b");
+        assert!(s.group(old).is_err());
+        assert!(s.group(empty).is_ok());
+        request["group"] = Value::Null;
+        request["key"] = json!(0);
+        request["modifiers"] = json!(0);
+        change(&mut s, "metadata", &request).unwrap();
+        assert!(!s.profiles[1].hotkey.assigned());
+        assert!(s.profiles[1].group_id.is_none());
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].id, empty);
+        s.validate().unwrap();
+    }
+
+    #[test]
+    fn moving_out_the_last_members_removes_only_their_groups() {
+        let mut s = Settings::default();
+        let a = s.upsert_group(None, "A", None).unwrap();
+        let b = s.upsert_group(None, "B", None).unwrap();
+        let reserved = s.upsert_group(None, "Reserved", None).unwrap();
+        let ids = [a, b, a].map(|g| {
+            change(&mut s, "new", &json!({"group":g}))
+                .unwrap()
+                .focus
+                .unwrap()
+        });
+        change(
+            &mut s,
+            "assign",
+            &json!({"ids":[ids[1],ids[0]],"group":null}),
+        )
+        .unwrap();
+        assert!(s.group(b).is_err());
+        assert!(s.group(a).is_ok());
+        crate::agent::change(
+            &mut s,
+            "assign_regex_group",
+            &json!({"profileIndices":[2],"groupId":null}),
+        )
+        .unwrap();
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].id, reserved);
+        assert_eq!(s.grid().len(), 4);
+        assert!(s.profiles.iter().all(|p| p.group_id.is_none()));
+        s.validate().unwrap();
     }
 
     #[test]

@@ -344,9 +344,35 @@ impl Settings {
             cards.retain(|card| !removed.contains(card));
             self.place_groups(&cards);
         }
+        let previous = indices
+            .iter()
+            .filter_map(|&i| self.profiles[i].group_id)
+            .filter(|old| Some(*old) != id)
+            .collect();
         self.set_membership(id, indices);
+        self.remove_emptied_groups(previous);
         Ok(())
     }
+    // Only consider groups which just lost members. An empty group created
+    // explicitly through MCP may be waiting for its first profile.
+    pub fn remove_emptied_groups(&mut self, mut candidates: HashSet<Uuid>) {
+        if candidates.is_empty() {
+            return;
+        }
+        for p in &self.profiles {
+            if let Some(id) = p.group_id {
+                candidates.remove(&id);
+                if candidates.is_empty() {
+                    return;
+                }
+            }
+        }
+        let mut cards = self.grid();
+        cards.retain(|card| !matches!(card, Card::Group(id) if candidates.contains(id)));
+        self.groups.retain(|g| !candidates.contains(&g.id));
+        self.place_groups(&cards);
+    }
+
     fn set_membership(&mut self, id: Option<Uuid>, indices: &[usize]) {
         for &i in indices {
             if self.profiles[i].group_id != id {
@@ -447,6 +473,11 @@ impl Settings {
         }
         let strict = changed.then_some(p.hotkey);
         if let Some(i) = index {
+            if self.profiles[i].group_id != p.group_id {
+                // Apply the same grid/empty-folder rules as a drag, but use
+                // the caller's profile identity for the committed edit.
+                self.assign(p.group_id, &[i])?;
+            }
             self.profiles[i] = Arc::new(p)
         } else {
             self.profiles.push(Arc::new(p))

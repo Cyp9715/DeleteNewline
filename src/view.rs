@@ -22,6 +22,7 @@ struct Palette {
     danger: Hsla,
     good: Hsla,
     replacement: Hsla,
+    drag: Hsla,
 }
 
 impl Palette {
@@ -42,6 +43,7 @@ impl Palette {
             danger: color(0xb32c3c, 0xff99a4),
             good: color(0x177757, 0x6fd0a7),
             replacement: color(0x9a4700, 0xffaa40),
+            drag: color(0xe5670c, 0xff9b42),
         }
     }
 }
@@ -200,11 +202,6 @@ impl Editor {
         } else {
             self.l("Edit regex", "정규식 편집")
         };
-        let ungroup = if let CardId::Group(id) = &target {
-            Some(id.clone())
-        } else {
-            None
-        };
         bar.child(
             side()
                 .when(group, |x| x.child(self.group_back_button(c, cx)))
@@ -220,26 +217,92 @@ impl Editor {
                 .child(heading),
         )
         .child(
-            side()
-                .justify_end()
-                .child(
-                    small("edit-name", "\u{e70f}", c)
-                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-                        .on_click(
-                            cx.listener(move |s, _, w, cx| s.edit_metadata(target.clone(), w, cx)),
-                        ),
-                )
-                .when_some(ungroup, |x, id| {
-                    x.child(
-                        button("dissolve-group", c)
-                            .child(self.l("Ungroup", "그룹 해제"))
-                            .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
-                    )
-                }),
+            side().justify_end().child(
+                small("edit-name", "\u{e70f}", c)
+                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.edit_metadata(target.clone(), w, cx)),
+                    ),
+            ),
         )
     }
+}
 
-    fn toast_view(&self, text: &str, kind: ToastKind, c: Palette, cx: &mut Cx) -> Div {
+pub(super) struct Toast {
+    pub(super) text: String,
+    kind: ToastKind,
+    started: std::time::Instant,
+    ko: bool,
+    owner: WeakEntity<Editor>,
+}
+impl Toast {
+    pub(super) fn new(
+        text: String,
+        kind: ToastKind,
+        started: std::time::Instant,
+        ko: bool,
+        cx: &mut Cx,
+    ) -> Entity<Self> {
+        let owner = cx.weak_entity();
+        cx.new(|_| Self {
+            text,
+            kind,
+            started,
+            ko,
+            owner,
+        })
+    }
+}
+
+fn countdown_ring(remaining: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let center = bounds.center();
+            let mut path = PathBuilder::stroke(px(1.8));
+            if bounds.contains(&w.mouse_position()) {
+                for x in [-5., 5.] {
+                    path.move_to(center + point(px(x), px(-5.)));
+                    path.line_to(center + point(px(-x), px(5.)));
+                }
+            } else {
+                let mut track = PathBuilder::stroke(px(1.8));
+                for (i, (x, y)) in countdown::ring(1.).enumerate() {
+                    let pos = center + point(px(x * 9.), px(y * 9.));
+                    if i == 0 {
+                        track.move_to(pos)
+                    } else {
+                        track.line_to(pos)
+                    }
+                }
+                if let Ok(p) = track.build() {
+                    w.paint_path(p, color.opacity(0.20));
+                }
+                if remaining <= 0. {
+                    return;
+                }
+                for (i, (x, y)) in countdown::ring(remaining).enumerate() {
+                    let pos = center + point(px(x * 9.), px(y * 9.));
+                    if i == 0 {
+                        path.move_to(pos)
+                    } else {
+                        path.line_to(pos)
+                    }
+                }
+            }
+            if let Ok(p) = path.build() {
+                w.paint_path(p, color);
+            }
+        },
+    )
+    .size(px(30.))
+}
+
+impl Render for Toast {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Palette::new(cx);
+        let kind = self.kind;
+        let frame = countdown::frame(self.started.elapsed());
         let (glyph, color) = match kind {
             ToastKind::Success => ("\u{e73e}", c.good),
             ToastKind::Warning => (
@@ -259,8 +322,9 @@ impl Editor {
             .absolute()
             .left_0()
             .right_0()
-            .bottom(px(25.))
+            .bottom(px(16.))
             .justify_center()
+            .opacity(frame.opacity)
             .child(
                 row()
                     .id("toast")
@@ -291,7 +355,7 @@ impl Editor {
                             .flex_shrink_0(),
                     )
                     .child(
-                        label(text.to_owned(), c.ink)
+                        label(self.text.clone(), c.ink)
                             .min_w_0()
                             .flex_grow()
                             .whitespace_normal()
@@ -302,20 +366,27 @@ impl Editor {
                         x.child(
                             button("reload", c)
                                 .text_color(c.accent)
-                                .child(self.l("Reload", "새로 고침"))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.dismiss_toast(cx);
-                                    s.form = None;
-                                    s.dirty = false;
-                                    s.navigate(Page::Grid, w, cx);
-                                    s.send(json!({"op":"reload"}));
+                                .child(if self.ko { "새로 고침" } else { "Reload" })
+                                .on_click(cx.listener(|t, _, w, cx| {
+                                    let _ = t.owner.update(cx, |s, cx| {
+                                        s.dismiss_toast(cx);
+                                        s.form = None;
+                                        s.dirty = false;
+                                        s.navigate(Page::Grid, w, cx);
+                                        s.send(json!({"op":"reload"}));
+                                    });
                                 })),
                         )
                     })
                     .child(
-                        small("dismiss", "\u{e711}", c)
-                            .text_color(c.muted)
-                            .on_click(cx.listener(|s, _, _, cx| s.dismiss_toast(cx))),
+                        button("dismiss", c)
+                            .size(px(30.))
+                            .px_0()
+                            .rounded_full()
+                            .child(countdown_ring(frame.remaining, c.muted))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                let _ = t.owner.update(cx, |s, cx| s.dismiss_toast(cx));
+                            })),
                     ),
             )
     }
@@ -324,6 +395,9 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let c = Palette::new(cx);
+        if !cx.has_active_drag() {
+            self.dragging = None;
+        }
         let mut body = col().relative().h_full().flex_1().min_w_0().bg(c.bg).when(
             self.page != Page::Grid || self.current_group.is_some(),
             |x| x.child(self.header(c, cx)),
@@ -379,8 +453,6 @@ impl Render for Editor {
             .when_some(self.popup.as_ref(), |x, p| {
                 x.child(self.popup_view(p, w, c, cx))
             })
-            .when_some(self.toast.as_ref(), |x, (text, kind)| {
-                x.child(self.toast_view(text, *kind, c, cx))
-            })
+            .when_some(self.toast.as_ref(), |x, (toast, _)| x.child(toast.clone()))
     }
 }

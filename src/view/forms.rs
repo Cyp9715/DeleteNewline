@@ -24,33 +24,35 @@ fn line(name: &'static str, element: impl IntoElement) -> Div {
 
 impl Editor {
     pub(super) fn details(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
-        let p = self.profiles.iter().find(|p| p.id == f.id);
-        let shortcut = p.map(|p| p.shortcut.as_str()).unwrap_or_default();
-        let failed = p.is_some_and(|p| p.failed);
-        let current_group = p
-            .and_then(|p| self.groups.iter().find(|g| Some(&g.id) == p.group.as_ref()))
-            .map(|g| g.name.as_str())
-            .unwrap_or_else(|| self.l("Ungrouped", "미분류"));
-        let caption = if self.recording {
-            self.l("Press a shortcut…", "단축키를 누르세요…")
-        } else if shortcut.is_empty() {
-            self.l("Press to set a shortcut", "클릭하여 단축키 지정")
-        } else {
-            shortcut
-        };
-        let mut rules=card(c).gap(px(12.))
-            .child(hint(self.l("Rules run in sequence. Drag a blank area to reorder. Replacements accept $1, \\n and \\t.",
-                "정규표현식을 순서대로 적용합니다. 빈 곳을 끌어 순서를 바꿀 수 있습니다. 치환에는 $1, \\n, \\t를 사용할 수 있습니다."),c));
+        let mut rules = card(c).gap(px(6.)).child(hint(
+            self.l(
+                "Regular expressions are applied in order.",
+                "정규표현식을 순서대로 적용합니다.",
+            ),
+            c,
+        ));
         for (i, (pattern, replacement)) in f.rules.iter().enumerate() {
             let drag_title = self.l("Rule", "규칙");
+            let editor = cx.entity().downgrade();
+            let moving = matches!(self.dragging, Some(DragOrigin::Rule(index)) if i == index);
             rules = rules.child(
                 row()
                     .id(("rule", i))
                     .gap(px(10.))
-                    .pt(px(5.))
-                    .border_t_1()
-                    .border_color(c.border)
+                    .p(px(7.))
+                    .rounded(px(6.))
+                    .border_2()
+                    .border_color(transparent_black())
+                    .when(moving, |x| {
+                        x.border_dashed()
+                            .border_color(c.drag)
+                            .bg(c.drag.opacity(0.07))
+                    })
                     .on_drag(RuleDrag(i), move |_, _, _, cx| {
+                        let _ = editor.update(cx, |s, cx| {
+                            s.dragging = Some(DragOrigin::Rule(i));
+                            cx.notify();
+                        });
                         cx.new(|_| DragLabel::new(format!("{} {}", drag_title, i + 1), None))
                     })
                     .child(label(format!("{:02}", i + 1), c.muted))
@@ -86,7 +88,13 @@ impl Editor {
                                 }),
                             )),
                     )
-                    .drag_over::<RuleDrag>(move |style, _, _, _| style.bg(c.tint))
+                    .drag_over::<RuleDrag>(move |style, drag, _, _| {
+                        if drag.0 == i {
+                            style
+                        } else {
+                            style.bg(c.drag.opacity(0.20)).border_color(c.drag)
+                        }
+                    })
                     .on_drop(cx.listener(move |s, drag: &RuleDrag, _, cx| {
                         if let Some(f) = s.form.as_mut()
                             && drag.0 < f.rules.len()
@@ -101,25 +109,7 @@ impl Editor {
             );
         }
         col().w_full().max_w(px(900.)).flex_shrink_0().gap(px(5.))
-            .child(title(self.l("Shortcut settings","단축키 설정")).ml(px(3.)).mb(px(2.)))
-            .child(card(c)
-                .child(hint(self.l("Select text in any app, press this shortcut and paste the transformed text.",
-                    "다른 프로그램에서 텍스트를 선택하고 단축키를 누르면 변환된 내용이 클립보드에 복사됩니다."),c).mb(px(5.)))
-                .child(line(self.l("Hotkey","단축키"),row().gap_1()
-                    .child(button("record",c).track_focus(&self.recorder).flex_1().min_w_0().bg(c.bg)
-                        .border_1().border_color(if failed {c.danger}else if self.recording {c.accent}else{c.border})
-                        .when(self.recording,|x|x.text_color(c.accent)).child(caption.to_owned())
-                        .on_click(cx.listener(|s,_,w,cx| {
-                            s.recording = !s.recording;
-                            if s.recording {w.focus(&s.recorder);}else{w.focus(&s.root);}
-                            s.record_state(w);cx.notify();
-                        })))
-                    .when(!shortcut.is_empty(),|x|x.child(small("clear-key","\u{e711}",c)
-                        .on_click(cx.listener(|s,_,w,cx|s.set_shortcut(0,0,w,cx)))))))
-                .child(line(self.l("Group","그룹"),button("assign",c).justify_start().bg(c.bg).border_1().border_color(c.border)
-                    .child(icon("\u{e8b7}")).child(flex().truncate().child(current_group.to_owned())).child(icon("\u{e70d}").text_size(px(11.)))
-                    .on_click(cx.listener(|s,_,_,cx| {s.popup=Some(Popup::Move(ScrollHandle::new()));cx.notify();})))))
-            .child(section(self.l("Regex chain","정규식 체인"))).child(rules)
+            .child(title(self.l("Regex chain","정규식 체인")).ml(px(3.)).mb(px(2.))).child(rules)
             .child(button("add-rule",c).h(px(49.)).bg(c.panel).border_1().border_color(c.border)
                 .child(icon("\u{e710}")).child(self.l("Add regex item","정규식 항목 추가"))
                 .on_click(cx.listener(|s,_,w,cx|{
@@ -136,13 +126,7 @@ impl Editor {
                 .child(Input::new(&f.input).h(px(300.)))
                 .child(row().justify_center().h(px(28.)).child(icon("\u{e70d}")))
                 .child(Input::new(&f.output).h(px(300.)).disabled(true))
-                .child(row().justify_end().child(button("copy",c).text_color(c.accent).child(icon("\u{e8c8}")).child(self.l("Copy output","결과 복사"))
-                    .when(f.error.is_none()&&!self.dirty&&self.saving.is_none(),|x|x.on_click(cx.listener(|s,_,_,cx|{
-                        if let Some(f)=&s.form{
-                            cx.write_to_clipboard(ClipboardItem::new_string(f.result.clone()));
-                            s.notify_user(s.l("Output copied.","결과를 복사했습니다."),ToastKind::Success,cx);
-                        }
-                    }))))))
+            )
     }
 
     fn switch(&self, key: &'static str, on: bool, c: Palette, cx: &mut Cx) -> Stateful<Div> {
@@ -328,8 +312,8 @@ impl Editor {
             .child(self.pref(
                 self.l("Notifications", "알림"),
                 self.l(
-                    "Show a Windows notification after a shortcut runs.",
-                    "단축키로 텍스트를 변환한 후 Windows 알림을 보냅니다.",
+                    "Show a notification after a shortcut runs.",
+                    "단축키로 텍스트를 변환한 후 알림을 표시합니다.",
                 ),
                 self.switch("Notification", o.notify, c, cx),
                 c,

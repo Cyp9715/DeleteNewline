@@ -128,6 +128,9 @@ impl Host {
         self.window.sync(&self.settings);
         Ok(())
     }
+    fn notify(&self, title: &str, info: &str) {
+        crate::toast::show(title, info, &self.settings.theme);
+    }
     fn send(&self, value: Value) {
         if let Some(e) = &self.editor {
             e.send(value)
@@ -143,7 +146,11 @@ impl Host {
     fn show(&mut self, explicit: bool) -> Result<()> {
         if self.editor.is_none() {
             self.epoch += 1;
-            self.editor = Some(Editor::open(self.bus.clone(), self.epoch)?);
+            self.editor = Some(Editor::open(
+                self.bus.clone(),
+                self.epoch,
+                &self.file.with_file_name("Window.json"),
+            )?);
             self.state(None);
         }
         if explicit && let Some(editor) = &self.editor {
@@ -209,6 +216,9 @@ impl Host {
             }
         }
         self.state(focus);
+        if op == "metadata" {
+            self.send(json!({"kind":"metadata","id":a["id"]}));
+        }
         Ok(())
     }
     fn change_tool(
@@ -251,7 +261,7 @@ impl Host {
                 self.editor = None;
                 self.window.suspend(&self.settings, false);
                 if !ok && !self.exiting {
-                    self.window.balloon(
+                    self.notify(
                         "Delete Newline",
                         self.settings.l(
                             "The editor closed unexpectedly. Reopen it from the tray.",
@@ -277,7 +287,7 @@ impl Host {
                     Outcome::Unchanged => s.l("No matching text", "일치하는 항목이 없습니다"),
                     Outcome::Failed => s.l("Rule failed", "규칙 실행 실패"),
                 };
-                self.window.balloon(
+                self.notify(
                     title,
                     &format!("{}  ·  {}", p.regex_name, p.hotkey.display()),
                 );
@@ -408,7 +418,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
                 let mut next = (*host.settings).clone();
                 next.mcp = false;
                 host.commit(next, None)?;
-                host.window.balloon("Delete Newline", &format!("{e:#}"));
+                host.notify("Delete Newline", &format!("{e:#}"));
             }
         }
     }
@@ -421,7 +431,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
         .iter()
         .any(|p| host.window.failed(p.hotkey))
     {
-        host.window.balloon(
+        host.notify(
             "Delete Newline",
             host.settings.l(
                 "Some shortcuts could not be registered.",
@@ -431,7 +441,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     }
     while let Some(msg) = host.window.next()? {
         if let Err(e) = host.message(msg) {
-            host.window.balloon("Delete Newline", &format!("{e:#}"));
+            host.notify("Delete Newline", &format!("{e:#}"));
         }
         if host.exiting && host.editor.is_none() {
             break;

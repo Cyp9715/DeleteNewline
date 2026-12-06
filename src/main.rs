@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod countdown;
 mod model;
 mod platform;
 mod protocol;
@@ -25,7 +26,6 @@ struct Form {
     input: Field,
     output: Field,
     rules: Vec<(Field, Field)>,
-    result: String,
     error: Option<String>,
 }
 
@@ -51,11 +51,26 @@ enum Visit {
     Settings(Pixels),
 }
 
+enum DragOrigin {
+    Cards(model::CardDrag),
+    Rule(usize),
+}
+
 enum Popup {
     Metadata {
         target: CardId,
         name: Field,
         description: Field,
+        shortcut: Option<(u32, u32, String)>,
+        group_id: Option<String>,
+        choices: Option<ScrollHandle>,
+        submitting: bool,
+    },
+    Confirm {
+        heading: String,
+        detail: &'static str,
+        label: &'static str,
+        command: Value,
     },
     Move(ScrollHandle),
     Context(Point<Pixels>),
@@ -71,6 +86,7 @@ struct Editor {
     groups: Vec<Group>,
     current_group: Option<String>,
     popup: Option<Popup>,
+    dragging: Option<DragOrigin>,
     grid_scroll: ScrollHandle,
     port: Field,
     recording: bool,
@@ -83,7 +99,7 @@ struct Editor {
     dirty: bool,
     closing: bool,
     debounce: Option<Task<()>>,
-    toast: Option<(String, ToastKind)>,
+    toast: Option<(Entity<view::Toast>, ToastKind)>,
     clear_toast: Option<Task<()>>,
     forward: Vec<Visit>,
     root_offset: Pixels,
@@ -189,6 +205,7 @@ impl Editor {
             groups: Vec::new(),
             current_group: None,
             popup: None,
+            dragging: None,
             grid_scroll: ScrollHandle::new(),
             port,
             recording: false,
@@ -252,24 +269,29 @@ impl Editor {
     }
 
     fn notify_user(&mut self, text: impl Into<String>, kind: ToastKind, cx: &mut Cx) {
-        self.toast = Some((text.into(), kind));
-        // Dropping the previous task cancels its timer. A replaced toast
-        // must never be dismissed by the previous toast's timeout.
-        self.clear_toast = None;
-        if kind != ToastKind::Recovery {
-            let millis = if kind == ToastKind::Success {
-                3500
-            } else {
-                5000
-            };
-            self.clear_toast = Some(cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_millis(millis)).await;
-                let _ = this.update(cx, |s, cx| {
+        let started = std::time::Instant::now();
+        let toast = view::Toast::new(text.into(), kind, started, self.settings.ko, cx);
+        self.toast = Some((toast.clone(), kind));
+        // Redraw only the small notification during its lifetime. Dropping a
+        // superseded task also cancels its wakeup and prevents a stale close.
+        self.clear_toast = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let left = countdown::LIFETIME.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                Timer::after(left.min(Duration::from_millis(countdown::STEP_MS.into()))).await;
+                if toast.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |s, cx| {
+                if s.toast.as_ref().is_some_and(|(active, _)| *active == toast) {
                     s.toast = None;
                     cx.notify();
-                });
-            }));
-        }
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -345,6 +367,26 @@ impl Editor {
                     }
                 }
             }
+            Response::Metadata { id } => {
+                if let Some(f) = &mut self.form
+                    && f.id == id
+                    && let Some(p) = self.profiles.iter().find(|p| p.id == id)
+                {
+                    f.regex_name.clone_from(&p.regex_name);
+                    f.description.clone_from(&p.description);
+                    if self.current_group != p.group {
+                        self.current_group.clone_from(&p.group);
+                        self.grid_scroll.set_offset(point(px(0.), px(0.)));
+                        self.forward.clear();
+                    }
+                    self.selection.single(id);
+                }
+                if matches!(&self.popup, Some(Popup::Metadata {target:CardId::Profile(saved), submitting:true, ..}) if id == *saved)
+                {
+                    self.popup = None;
+                    w.focus(&self.root);
+                }
+            }
             Response::Saved { id, seq } => {
                 if self.saving == Some((id, seq)) {
                     self.saving = None;
@@ -371,8 +413,10 @@ impl Editor {
                 {
                     let changed = form.error != error;
                     form.error.clone_from(&error);
-                    form.result = output.unwrap_or_default();
-                    let display = form.result.replace("\r\n", "\n").replace('\r', "\n");
+                    let display = output
+                        .unwrap_or_default()
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
                     form.output.update(cx, |s, cx| s.set_value(display, w, cx));
                     if changed && self.page == Page::Detail {
                         if let Some(message) = error {
@@ -385,6 +429,11 @@ impl Editor {
             }
             Response::Info { message } => self.notify_user(message, ToastKind::Success, cx),
             Response::Error { message, seq } => {
+                if seq.is_none()
+                    && let Some(Popup::Metadata { submitting, .. }) = &mut self.popup
+                {
+                    *submitting = false;
+                }
                 let save_error = seq.is_some() && seq == self.saving.map(|(_, n)| n);
                 if save_error {
                     self.saving = None;
@@ -405,6 +454,7 @@ impl Editor {
             Response::Shutdown => self.close(cx),
             Response::Closed => {
                 if self.closing {
+                    platform::remember_position(w);
                     w.remove_window();
                 }
             }
@@ -432,7 +482,6 @@ impl Editor {
             input: editable(&p.input, true, w, cx),
             output: field("", "", true, w, cx),
             rules: p.rules.iter().map(|r| rule_fields(r, w, cx)).collect(),
-            result: String::new(),
             error: None,
         });
         if p.failed {
@@ -452,9 +501,8 @@ impl Editor {
     }
 
     fn back(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.popup.take().is_some() {
-            w.focus(&self.root);
-            cx.notify();
+        if self.popup.is_some() {
+            self.cancel_popup(w, cx);
         } else if self.page != Page::Grid {
             self.navigate(Page::Grid, w, cx);
         } else if self.current_group.is_some() {
@@ -635,13 +683,43 @@ impl Editor {
         }
     }
 
-    fn set_shortcut(&mut self, key: u32, modifiers: u32, w: &mut Window, cx: &mut Cx) {
-        self.stop_recording(w, cx);
-        self.flush(cx);
-        w.focus(&self.root);
-        if let Some(f) = &self.form {
-            self.send(json!({"op":"shortcut","id":f.id,"key":key,"modifiers":modifiers}));
+    fn cancel_popup(&mut self, w: &mut Window, cx: &mut Cx) {
+        if matches!(
+            self.popup,
+            Some(Popup::Metadata {
+                submitting: true,
+                ..
+            })
+        ) {
+            return;
         }
+        self.stop_recording(w, cx);
+        if let Some(Popup::Metadata { choices, .. }) = &mut self.popup
+            && choices.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
+        self.popup = None;
+        w.focus(&self.root);
+        cx.notify();
+    }
+
+    fn set_shortcut(&mut self, key: u32, modifiers: u32, name: &str, w: &mut Window, cx: &mut Cx) {
+        self.stop_recording(w, cx);
+        if let Some(Popup::Metadata { shortcut, .. }) = &mut self.popup {
+            let mut parts = ["Ctrl", "Alt", "Shift", "Win"]
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| modifiers & (1 << i) != 0)
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>();
+            let name = name.to_uppercase();
+            parts.push(&name);
+            *shortcut = Some((key, modifiers, parts.join(" + ")));
+        }
+        w.focus(&self.root);
+        cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
@@ -649,16 +727,6 @@ impl Editor {
         let m = event.keystroke.modifiers;
         if key == "escape" && cx.stop_active_drag(w) {
             // Cancelling a drag keeps the selection and open group intact.
-        } else if self.popup.is_some() {
-            if key == "escape" {
-                self.popup = None;
-                w.focus(&self.root);
-                cx.notify();
-            } else if key == "enter" {
-                self.submit_metadata(w, cx);
-            } else {
-                return;
-            }
         } else if self.recording {
             if key == "escape" {
                 self.stop_recording(w, cx);
@@ -669,7 +737,7 @@ impl Editor {
                     | (m.shift as u32) << 2
                     | (m.platform as u32) << 3;
                 if mods != 0 {
-                    self.set_shortcut(vk, mods, w, cx);
+                    self.set_shortcut(vk, mods, key, w, cx);
                 } else {
                     self.notify_user(
                         self.l(
@@ -680,6 +748,14 @@ impl Editor {
                         cx,
                     );
                 }
+            }
+        } else if self.popup.is_some() {
+            if key == "escape" {
+                self.cancel_popup(w, cx);
+            } else if key == "enter" {
+                self.submit_metadata(w, cx);
+            } else {
+                return;
             }
         } else if m.alt && !m.control && !m.shift && !m.platform && matches!(key, "left" | "right")
         {
@@ -734,24 +810,16 @@ impl Editor {
             "This also deletes all profiles and shortcuts in the selected groups. This cannot be undone.",
             "선택한 그룹에 속한 프로필과 단축키도 모두 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
         ));
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            &title,
-            warning,
-            &[
-                PromptButton::ok(self.l("Delete", "삭제")),
-                PromptButton::cancel(self.l("Cancel", "취소")),
-            ],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |s, _| {
-                    s.send(json!({"op":"delete","ids":ids,"groups":groups}))
-                });
-            }
-        })
-        .detach();
+        self.popup = Some(Popup::Confirm {
+            heading: title,
+            detail: warning.unwrap_or_else(|| {
+                self.l("This cannot be undone.", "이 작업은 되돌릴 수 없습니다.")
+            }),
+            label: self.l("Delete", "삭제"),
+            command: json!({"op":"delete","ids":ids,"groups":groups}),
+        });
+        w.focus(&self.root);
+        cx.notify();
     }
 
     fn commit_port(&mut self, cx: &mut Cx) {
@@ -798,28 +866,18 @@ impl Editor {
                 if let Ok(Ok(Some(paths))) = files.await
                     && let Some(path) = paths.first()
                 {
-                    let Ok(Ok(answer)) = cx.update(|w, app| {
-                        this.update(app, |s, cx| {
-                            w.prompt(
-                                PromptLevel::Warning,
-                                s.l("Import?", "가져올까요?"),
-                                Some(s.l(
-                                    "This can replace profiles and enable the local MCP server.",
-                                    "프로필이 교체되거나 로컬 MCP 서버가 켜질 수 있습니다.",
-                                )),
-                                &[
-                                    PromptButton::ok(s.l("Import", "가져오기")),
-                                    PromptButton::cancel(s.l("Cancel", "취소")),
-                                ],
-                                cx,
-                            )
-                        })
-                    }) else {
-                        return;
-                    };
-                    if answer.await == Ok(0) {
-                        let _ = this.update(cx, |s, _| s.send(json!({"op":"import","path":path})));
-                    }
+                    let _ = this.update(cx, |s, cx| {
+                        s.popup = Some(Popup::Confirm {
+                            heading: s.l("Import settings?", "설정을 가져올까요?").into(),
+                            detail: s.l(
+                                "This can replace profiles and enable the local MCP server.",
+                                "프로필이 교체되거나 로컬 MCP 서버가 켜질 수 있습니다.",
+                            ),
+                            label: s.l("Import", "가져오기"),
+                            command: json!({"op":"import","path":path}),
+                        });
+                        cx.notify();
+                    });
                 }
             })
             .detach();
@@ -849,17 +907,26 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1060.), px(734.)), cx);
+        let saved = platform::Placement::load();
+        let bounds = saved.as_ref().map_or_else(
+            || WindowBounds::centered(size(px(1060.), px(734.)), cx),
+            |p| p.initial_bounds(),
+        );
+        let display_id = saved.as_ref().and_then(|p| p.display(cx));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Delete Newline".into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
+            display_id,
             window_min_size: Some(size(px(Editor::MIN_GRID_WIDTH), px(540.))),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
+            if let Some(saved) = &saved {
+                saved.restore(window);
+            }
             let editor = cx.new(|cx| Editor::new(sender, inbox, window, cx));
             cx.new(|cx| Root::new(editor, window, cx))
         })

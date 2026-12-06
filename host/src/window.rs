@@ -217,16 +217,6 @@ impl Window {
             Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
         }
     }
-    pub fn balloon(&self, title: &str, info: &str) {
-        let mut data = self.data();
-        data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_INFO;
-        fill(&mut data.szInfoTitle, title);
-        fill(&mut data.szInfo, info);
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &data);
-        }
-    }
     pub fn menu(&self, s: &Settings) -> i32 {
         unsafe {
             let menu = CreatePopupMenu();

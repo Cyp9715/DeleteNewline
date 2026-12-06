@@ -253,7 +253,8 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
         "delete_regex_profile" => {
             let i = number(a, "index")? as usize;
             ensure!(i < s.profiles.len(), "Invalid profile index");
-            s.profiles.remove(i);
+            let removed = s.profiles.remove(i);
+            s.remove_emptied_groups(removed.group_id.into_iter().collect());
             json!({"deleted":true,"index":i})
         }
         "insert_regex_chain_item" | "update_regex_chain_item" | "delete_regex_chain_item" => {

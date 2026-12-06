@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod agent;
 mod clipboard;
+#[path = "../../src/countdown.rs"]
+mod countdown;
 mod data;
 mod desktop;
 mod editor;
@@ -11,13 +13,11 @@ mod latest;
 mod mcp;
 mod os;
 mod pattern;
+mod toast;
 mod window;
 use anyhow::{Context, Result, ensure};
 use std::{env, path::PathBuf, process::ExitCode};
-use windows_sys::{
-    Win32::{System::Com::*, UI::WindowsAndMessaging::*},
-    core::w,
-};
+use windows_sys::Win32::System::Com::*;
 
 fn start() -> Result<i32> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -65,12 +65,7 @@ fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(error) => {
                 if gui {
-                    MessageBoxW(
-                        std::ptr::null_mut(),
-                        os::wide(format!("{error:#}")).as_ptr(),
-                        w!("Delete Newline"),
-                        MB_ICONERROR | MB_OK,
-                    );
+                    toast::startup_error(&format!("{error:#}"));
                 } else {
                     eprintln!("{error:#}")
                 }

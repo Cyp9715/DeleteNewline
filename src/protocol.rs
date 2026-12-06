@@ -54,6 +54,9 @@ pub enum Response {
         settings: Settings,
         focus: Option<u64>,
     },
+    Metadata {
+        id: u64,
+    },
     Saved {
         id: u64,
         seq: u64,

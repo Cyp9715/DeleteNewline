@@ -2,7 +2,11 @@
 
 ## 4.0.0 — 2026-12-06
 
-- Double-click a group or a regex to open it. Edit names and descriptions from the centered title bar and read descriptions on hover. Share group descriptions with MCP and the offline catalog.
+- Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts. Use matching floating buttons for settings and new profiles.
+- Edit the regex name, description, shortcut and group together. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
+- Show orange dashed sources and solid destinations for card and rule drags. Remove a group when its last member leaves. Keep Ungroup in the group context menu.
+- Replace notification balloons and native confirmation prompts with themed popups. Notifications count down for five seconds and fade over the last two. Confirmations wait for a choice.
+- Restore window position, size and maximized state when reopening from the tray.
 - Support mouse back and forward buttons. Drag rule rows by their blank space while retaining text selection inside inputs.
 - Align the scroll thumb with the right edge, lighten dark text fields and float notifications over the bottom of the window. Remove the version from the window title and save silently.
 

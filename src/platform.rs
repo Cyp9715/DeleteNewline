@@ -1,5 +1,9 @@
-use gpui::Window;
+use gpui::{App, Bounds, DisplayId, Window, WindowBounds, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SetWindowPlacement, WINDOWPLACEMENT,
+    WPF_RESTORETOMAXIMIZED,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ScreenToClient,
@@ -21,6 +25,131 @@ fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
         _ => None,
+    }
+}
+
+// The tray host releases GPUI when the editor closes. Keep placement local
+// to this installation/data directory and out of exported regex settings.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Placement {
+    normal: [i32; 4],
+    client: [f32; 4],
+    maximized: bool,
+    dpi: u32,
+}
+
+fn position_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("DELETE_NEWLINE_WINDOW_FILE").map(Into::into)
+}
+
+fn placement(h: HWND) -> Option<WINDOWPLACEMENT> {
+    let mut p = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    (unsafe { GetWindowPlacement(h, &mut p) } != 0).then_some(p)
+}
+
+pub fn remember_position(window: &Window) {
+    let (Some(h), Some(path)) = (hwnd(window), position_file()) else {
+        return;
+    };
+    let Some(p) = placement(h) else { return };
+    // rcNormalPosition is in workspace coordinates, including when maximized
+    // or minimized. Feeding screen coordinates back would cause a slow drift.
+    let r = p.rcNormalPosition;
+    let b = window.window_bounds().get_bounds();
+    let saved = Placement {
+        normal: [r.left, r.top, r.right, r.bottom],
+        client: [
+            b.origin.x.into(),
+            b.origin.y.into(),
+            b.size.width.into(),
+            b.size.height.into(),
+        ],
+        maximized: p.showCmd == SW_SHOWMAXIMIZED as u32
+            || (unsafe { IsIconic(h) } != 0 && p.flags & WPF_RESTORETOMAXIMIZED != 0),
+        dpi: unsafe { GetDpiForWindow(h) },
+    };
+    if let Ok(bytes) = serde_json::to_vec(&saved) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+impl Placement {
+    pub fn load() -> Option<Self> {
+        let path = position_file()?;
+        if std::fs::metadata(&path).ok()?.len() > 2048 {
+            return None;
+        }
+        let value: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let [x, y, r, b] = value.normal;
+        let [left, top, w, h] = value.client;
+        ((200..=65536).contains(&r.checked_sub(x)?)
+            && (160..=65536).contains(&b.checked_sub(y)?)
+            && (200.0..=65536.0).contains(&w)
+            && (160.0..=65536.0).contains(&h)
+            && left.abs() <= 100000.
+            && top.abs() <= 100000.
+            && x.unsigned_abs() <= 100000
+            && y.unsigned_abs() <= 100000)
+            .then_some(value)
+    }
+
+    pub fn initial_bounds(&self) -> WindowBounds {
+        let [x, y, w, h] = self.client;
+        let b = Bounds::new(
+            point(px(x), px(y)),
+            size(px(w.max(crate::Editor::MIN_GRID_WIDTH)), px(h.max(540.))),
+        );
+        if self.maximized {
+            WindowBounds::Maximized(b)
+        } else {
+            WindowBounds::Windowed(b)
+        }
+    }
+
+    pub fn display(&self, cx: &App) -> Option<DisplayId> {
+        let center = self.initial_bounds().get_bounds().center();
+        cx.displays()
+            .into_iter()
+            .find(|d| d.bounds().contains(&center))
+            .map(|d| d.id())
+    }
+
+    pub fn restore(&self, window: &Window) {
+        let Some(h) = hwnd(window) else { return };
+        // GPUI handles scaling if the display DPI changed. For unchanged DPI
+        // restore the exact native rectangle, even at fractional scale factors.
+        if unsafe { GetDpiForWindow(h) } != self.dpi {
+            return;
+        }
+        let Some(mut p) = placement(h) else {
+            return;
+        };
+        let [left, top, right, bottom] = self.normal;
+        let rect = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+        if unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null() {
+            return;
+        }
+        p.rcNormalPosition = rect;
+        p.showCmd = if self.maximized {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        } as u32;
+        unsafe {
+            SetWindowPlacement(h, &p);
+        }
     }
 }
 

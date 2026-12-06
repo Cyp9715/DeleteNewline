@@ -4,7 +4,8 @@ use crate::model::{self, CardDrag, DropAction, Tile};
 const TILE_WIDTH: f32 = 320.;
 const GAP: f32 = 8.;
 const GRID_INSET: f32 = 18.;
-const ADD_SIZE: f32 = 56.;
+const ADD_SIZE: f32 = 48.;
+const TILE_RADIUS: f32 = 5.;
 
 impl Editor {
     // GPUI adds the Windows frame outside this two-column client area.
@@ -34,7 +35,19 @@ impl Editor {
         let name = field(name, "", false, w, cx);
         let description = field(description, self.l("Optional", "선택 사항"), false, w, cx);
         name.update(cx, |s, cx| s.focus(w, cx));
+        let group_id = match &target {
+            CardId::Profile(id) => self
+                .profiles
+                .iter()
+                .find(|p| p.id == *id)
+                .and_then(|p| p.group.clone()),
+            CardId::Group(_) => None,
+        };
         self.popup = Some(Popup::Metadata {
+            shortcut: None,
+            group_id,
+            choices: None,
+            submitting: false,
             target,
             name,
             description,
@@ -43,7 +56,12 @@ impl Editor {
     }
 
     pub(crate) fn submit_metadata(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.stop_recording(w, cx);
         let Some(Popup::Metadata {
+            shortcut,
+            group_id,
+            choices: None,
+            submitting: false,
             target,
             name,
             description,
@@ -82,15 +100,15 @@ impl Editor {
                 self.send(json!({"op":"group","group":id,"name":name,"description":description}));
             }
             CardId::Profile(id) => {
-                if let Some(f) = self.form.as_mut().filter(|f| f.id == *id)
-                    && (f.regex_name != name || f.description != description)
-                {
-                    f.regex_name = name;
-                    f.description = description;
-                    self.seq += 1;
-                    self.dirty = true;
-                    self.flush(cx);
+                let command = json!({"op":"metadata","id":id,"name":name,"note":description,"group":group_id,
+                    "key":shortcut.as_ref().map(|v|v.0),"modifiers":shortcut.as_ref().map(|v|v.1)});
+                self.flush(cx);
+                if let Some(Popup::Metadata { submitting, .. }) = &mut self.popup {
+                    *submitting = true;
                 }
+                self.send(command);
+                cx.notify();
+                return;
             }
         }
         self.popup = None;
@@ -99,29 +117,30 @@ impl Editor {
     }
 
     pub(super) fn remove_group(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
-        let id = id.to_owned();
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            self.l("Ungroup profiles?", "그룹을 해제할까요?"),
-            Some(self.l(
+        self.popup = Some(Popup::Confirm {
+            heading: self.l("Ungroup profiles?", "그룹을 해제할까요?").into(),
+            detail: self.l(
                 "Keep all profiles, rules and shortcuts.",
                 "프로필과 규칙, 단축키는 그대로 유지됩니다.",
-            )),
-            &[
-                PromptButton::ok(self.l("Ungroup", "그룹 해제")),
-                PromptButton::cancel(self.l("Cancel", "취소")),
-            ],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |s, _| s.send(json!({"op":"ungroup","group":id})));
-            }
-        })
-        .detach();
+            ),
+            label: self.l("Ungroup", "그룹 해제"),
+            command: json!({"op":"ungroup","group":id}),
+        });
+        w.focus(&self.root);
+        cx.notify();
     }
 
     fn assign(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
+        if let Some(Popup::Metadata {
+            group_id, choices, ..
+        }) = &mut self.popup
+        {
+            *group_id = id;
+            *choices = None;
+            w.focus(&self.root);
+            cx.notify();
+            return;
+        }
         self.flush(cx);
         self.send(json!({"op":"assign","ids":self.selection.ids,"group":id}));
         self.navigate(Page::Grid, w, cx);
@@ -144,7 +163,7 @@ impl Editor {
             .child(icon("\u{e72b}"))
             .child(self.l("All", "전체"))
             .on_click(cx.listener(|s, _, w, cx| s.enter_group(None, w, cx)))
-            .drag_over::<CardDrag>(move |x, _, _, _| x.bg(c.tint).text_color(c.accent))
+            .drag_over::<CardDrag>(move |x, _, _, _| x.bg(c.drag.opacity(0.20)).text_color(c.drag))
             .on_drop(cx.listener(|s, drag: &CardDrag, w, cx| {
                 s.drop_into(drag, None, cx);
                 s.enter_group(None, w, cx);
@@ -205,35 +224,47 @@ impl Editor {
             );
             drag.action(id, index, inside, zone)
         };
-        let indicator = action.clone();
-        let hover = target.clone();
-        let selected = match &target {
-            CardId::Group(g) => self.selection.groups.contains(g),
-            CardId::Profile(id) => self.selection.ids.contains(id),
+        let area = div().absolute().inset(px(-GAP / 2.));
+        // Hit testing includes half the gap. Paint on the measured outer
+        // card, even in the first frame after the pointer enters the gap.
+        let area = if let Some(DragOrigin::Cards(drag)) = &self.dragging {
+            let drag = drag.clone();
+            let hover = target.clone();
+            let indicator = action.clone();
+            area.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        if !bounds.contains(&w.mouse_position()) {
+                            return;
+                        }
+                        let Some(action) = indicator(&drag, &hover, w) else {
+                            return;
+                        };
+                        let rect = bounds.inset(px(GAP / 2.));
+                        let mut mark = outline(rect, c.drag, BorderStyle::Solid)
+                            .background(c.drag.opacity(0.13))
+                            .corner_radii(px(TILE_RADIUS))
+                            .border_widths(px(2.));
+                        match action {
+                            DropAction::Join => mark = mark.background(c.drag.opacity(0.22)),
+                            DropAction::Insert { after: false } => mark.border_widths.left = px(4.),
+                            DropAction::Insert { after: true } => mark.border_widths.right = px(4.),
+                        }
+                        w.paint_quad(mark);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        } else {
+            area
         };
-        let inset = px(-GAP / 2. - if selected { 2. } else { 1. });
-        div()
-            .absolute()
-            .inset(inset)
-            .drag_over::<CardDrag>(move |style, drag, w, _| match indicator(drag, &hover, w) {
-                Some(DropAction::Join) => style
-                    .rounded(px(8.))
-                    .bg(c.accent.opacity(0.14))
-                    .border_2()
-                    .border_color(c.accent),
-                Some(DropAction::Insert { after: false }) => {
-                    style.border_l_4().border_color(c.accent)
-                }
-                Some(DropAction::Insert { after: true }) => {
-                    style.border_r_4().border_color(c.accent)
-                }
-                None => style,
-            })
-            .on_drop(cx.listener(move |s, drag: &CardDrag, w, cx| {
-                if let Some(action) = action(drag, &target, w) {
-                    s.drop_card(drag, &target, action, cx);
-                }
-            }))
+        area.on_drop(cx.listener(move |s, drag: &CardDrag, w, cx| {
+            if let Some(action) = action(drag, &target, w) {
+                s.drop_card(drag, &target, action, cx);
+            }
+        }))
     }
 
     fn single_tile(&self, p: &Profile, c: Palette, cx: &mut Cx) -> Stateful<Div> {
@@ -247,21 +278,23 @@ impl Editor {
         col()
             .id(("profile", id))
             .relative()
-            .gap(px(7.))
+            .gap(px(2.))
             .w(px(TILE_WIDTH))
-            .h(px(96.))
+            .h(px(92.))
             .flex_shrink_0()
-            .p(px(13.))
+            .px(px(if selected { 11. } else { 12. }))
+            .py(px(if selected { 7. } else { 8. }))
             .bg(c.panel)
-            .rounded(px(6.))
+            .rounded(px(TILE_RADIUS))
             .border_color(if selected { c.accent } else { c.border })
             .border(px(if selected { 2. } else { 1. }))
             .cursor_pointer()
             .hover(move |s| s.bg(c.hover))
             .child(
                 row()
+                    .items_start()
                     .min_w_0()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(
                         flex()
                             .truncate()
@@ -270,15 +303,40 @@ impl Editor {
                             .child(name),
                     )
                     .child(
-                        label(p.shortcut.clone(), if p.failed { c.danger } else { c.ink })
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD),
+                        label(
+                            p.shortcut.clone(),
+                            rgb(if p.failed { 0xff0000 } else { 0x808080 }).into(),
+                        )
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .justify_center()
             .when(!p.description.trim().is_empty(), |x| {
-                let description = SharedString::from(p.description.clone());
-                x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                x.child(
+                    col()
+                        .min_h_0()
+                        .flex_1()
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .whitespace_normal()
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .child(p.description.clone()),
+                        ),
+                )
+            })
+            .tooltip({
+                let title = SharedString::from(if p.description.trim().is_empty() {
+                    p.regex_name.clone()
+                } else {
+                    format!("{}\n{}", p.regex_name, p.description)
+                });
+                move |w, cx| Tooltip::new(title.clone()).build(w, cx)
             })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
@@ -363,11 +421,11 @@ impl Editor {
         row()
             .id(SharedString::from(format!("folder-{group}")))
             .w(px(TILE_WIDTH))
-            .h(px(96.))
+            .h(px(92.))
             .flex_shrink_0()
-            .p(px(13.))
+            .p(px(if selected { 12. } else { 13. }))
             .gap(px(13.))
-            .rounded(px(6.))
+            .rounded(px(TILE_RADIUS))
             .bg(c.panel)
             .border_color(if selected { c.accent } else { c.border })
             .border(px(if selected { 2. } else { 1. }))
@@ -463,11 +521,33 @@ impl Editor {
                 format!("{count} items")
             };
             let scroll = self.grid_scroll.clone();
+            let editor = cx.entity().downgrade();
+            let moving = matches!(&self.dragging, Some(DragOrigin::Cards(d)) if d.cards().binary_search(&id).is_ok());
+            let folder = matches!(id, CardId::Group(_));
+            let card = card
+                .relative()
+                .when(moving, |x| {
+                    x.when(folder, |x| x.p(px(12.)))
+                        .when(!folder, |x| x.px(px(11.)).py(px(7.)))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(c.drag)
+                        .bg(c.drag.opacity(0.07))
+                })
+                .on_drag(drag, move |drag, _, _, cx| {
+                    let _ = editor.update(cx, |s, cx| {
+                        s.dragging = Some(DragOrigin::Cards(drag.clone()));
+                        cx.notify();
+                    });
+                    cx.new(|_| DragLabel::new(caption.clone(), Some(scroll.clone())))
+                });
+            // The hit area is a sibling so the tile's content mask cannot
+            // crop the drop indicator at the inside edge of its border.
             cards = cards.child(
-                card.relative()
-                    .on_drag(drag, move |_, _, _, cx| {
-                        cx.new(|_| DragLabel::new(caption.clone(), Some(scroll.clone())))
-                    })
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(card)
                     .child(self.drop_area(id, index, &layout, c, cx)),
             );
         }
@@ -526,18 +606,16 @@ impl Editor {
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
-                    row()
-                        .id("settings")
+                    action("settings", c)
                         .absolute()
                         .left(px(GRID_INSET))
                         .bottom(px(GRID_INSET))
                         .occlude()
-                        .size(px(40.))
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(c.muted)
-                        .hover(move |x| x.text_color(c.accent))
-                        .child(icon("\u{e713}"))
+                        .px_0()
+                        .size(px(ADD_SIZE))
+                        .rounded_full()
+                        .shadow_md()
+                        .child(icon("\u{e713}").text_size(px(18.)))
                         .tooltip(move |w, cx| Tooltip::new(settings_tip).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
                 )
@@ -547,6 +625,7 @@ impl Editor {
                         .bottom(px(GRID_INSET))
                         .right(px(GRID_INSET))
                         .occlude()
+                        .px_0()
                         .size(px(ADD_SIZE))
                         .rounded_full()
                         .shadow_md()
@@ -576,11 +655,7 @@ impl Editor {
             .when(!context, |x| x.bg(black().opacity(0.38)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    s.popup = None;
-                    w.focus(&s.root);
-                    cx.notify();
-                }),
+                cx.listener(|s, _, w, cx| s.cancel_popup(w, cx)),
             );
         let surface = card(c)
             .id("popup")
@@ -590,10 +665,62 @@ impl Editor {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match popup {
+            Popup::Confirm {
+                heading,
+                detail,
+                label: accept,
+                command,
+            } => {
+                let destructive = command["op"] == "delete";
+                overlay.child(
+                    surface
+                        .w(px(420.))
+                        .p(px(20.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(17.))
+                                .child(heading.clone()),
+                        )
+                        .child(label(*detail, c.muted).whitespace_normal())
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    button("cancel", c)
+                                        .child(self.l("Cancel", "취소"))
+                                        .on_click(cx.listener(|s, _, w, cx| s.cancel_popup(w, cx))),
+                                )
+                                .child(
+                                    action("confirm", c)
+                                        .when(destructive, |x| {
+                                            x.bg(rgb(0xb42332))
+                                                .text_color(white())
+                                                .hover(|s| s.bg(rgb(0xc12b3a)))
+                                        })
+                                        .child(*accept)
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            if let Some(Popup::Confirm { command, .. }) =
+                                                s.popup.take()
+                                            {
+                                                s.send(command);
+                                            }
+                                            w.focus(&s.root);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            }
             Popup::Metadata {
+                shortcut,
+                group_id,
+                choices: None,
                 target,
                 name,
                 description,
+                ..
             } => {
                 let group = matches!(target, CardId::Group(_));
                 let caption = if group {
@@ -606,6 +733,27 @@ impl Editor {
                 } else {
                     self.l("Regex name", "정규식 이름")
                 };
+                let profile = match target {
+                    CardId::Profile(id) => self.profiles.iter().find(|p| p.id == *id),
+                    CardId::Group(_) => None,
+                };
+                let key = shortcut
+                    .as_ref()
+                    .map(|v| v.2.as_str())
+                    .unwrap_or_else(|| profile.map_or("", |p| p.shortcut.as_str()));
+                let failed = shortcut.is_none() && profile.is_some_and(|p| p.failed);
+                let key_label = if self.recording {
+                    self.l("Press a shortcut…", "단축키를 누르세요…")
+                } else if key.is_empty() {
+                    self.l("Click to set a shortcut", "클릭하여 단축키 지정")
+                } else {
+                    key
+                };
+                let current = self
+                    .groups
+                    .iter()
+                    .find(|g| Some(&g.id) == group_id.as_ref())
+                    .map_or_else(|| self.l("Ungrouped", "미분류"), |g| g.name.as_str());
                 overlay.child(
                     surface
                         .w(px(420.))
@@ -623,6 +771,78 @@ impl Editor {
                                 .child(label(self.l("Description", "설명"), c.ink))
                                 .child(Input::new(description)),
                         )
+                        .when(!group, |x| {
+                            x.child(
+                                row()
+                                    .gap_2()
+                                    .child(label(self.l("Shortcut", "단축키"), c.ink).w(px(72.)))
+                                    .child(
+                                        button("record", c)
+                                            .track_focus(&self.recorder)
+                                            .min_w_0()
+                                            .flex_1()
+                                            .bg(c.bg)
+                                            .border_1()
+                                            .border_color(if self.recording {
+                                                c.accent
+                                            } else {
+                                                c.border
+                                            })
+                                            .text_color(if self.recording {
+                                                c.accent
+                                            } else if failed {
+                                                c.danger
+                                            } else {
+                                                c.ink
+                                            })
+                                            .child(div().truncate().child(key_label.to_owned()))
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.recording = !s.recording;
+                                                if s.recording {
+                                                    w.focus(&s.recorder);
+                                                } else {
+                                                    w.focus(&s.root);
+                                                }
+                                                s.record_state(w);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(!key.is_empty(), |x| {
+                                        x.child(small("clear-key", "\u{e711}", c).on_click(
+                                            cx.listener(|s, _, w, cx| {
+                                                s.set_shortcut(0, 0, "", w, cx)
+                                            }),
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(label(self.l("Group", "그룹"), c.ink).w(px(72.)))
+                                    .child(
+                                        button("assign", c)
+                                            .justify_start()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .bg(c.bg)
+                                            .border_1()
+                                            .border_color(c.border)
+                                            .child(icon("\u{e8b7}"))
+                                            .child(flex().truncate().child(current.to_owned()))
+                                            .child(icon("\u{e70d}").text_size(px(11.)))
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.stop_recording(w, cx);
+                                                if let Some(Popup::Metadata { choices, .. }) =
+                                                    &mut s.popup
+                                                {
+                                                    *choices = Some(ScrollHandle::new());
+                                                }
+                                                w.focus(&s.root);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        })
                         .child(
                             row()
                                 .justify_end()
@@ -630,11 +850,7 @@ impl Editor {
                                 .child(
                                     button("cancel", c)
                                         .child(self.l("Cancel", "취소"))
-                                        .on_click(cx.listener(|s, _, w, cx| {
-                                            s.popup = None;
-                                            w.focus(&s.root);
-                                            cx.notify();
-                                        })),
+                                        .on_click(cx.listener(|s, _, w, cx| s.cancel_popup(w, cx))),
                                 )
                                 .child(
                                     action("save", c).child(self.l("Save", "저장")).on_click(
@@ -644,7 +860,11 @@ impl Editor {
                         ),
                 )
             }
-            Popup::Move(scroll) => {
+            Popup::Move(scroll)
+            | Popup::Metadata {
+                choices: Some(scroll),
+                ..
+            } => {
                 let mut list = col()
                     .id("choices")
                     .max_h(px(280.))
@@ -681,10 +901,7 @@ impl Editor {
                         .child(
                             button("cancel", c)
                                 .child(self.l("Cancel", "취소"))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.popup = None;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|s, _, w, cx| s.cancel_popup(w, cx))),
                         ),
                 )
             }
