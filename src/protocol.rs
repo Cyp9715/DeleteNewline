@@ -24,6 +24,7 @@ pub struct Profile {
 pub struct Group {
     pub id: String,
     pub name: String,
+    pub slot: usize,
 }
 
 #[derive(Deserialize, Default)]

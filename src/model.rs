@@ -2,7 +2,8 @@ use crate::protocol::{Group, Profile};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(untagged)]
 pub enum CardId {
     Profile(u64),
     Group(String),
@@ -93,31 +94,113 @@ impl Selection {
         ids
     }
 
-    pub fn drag_selection(&self) -> Option<Arc<[u64]>> {
-        (self.groups.is_empty() && self.ids.len() > 1).then(|| self.ids.iter().copied().collect())
+    pub fn drag_selection(&self) -> Option<Arc<[CardId]>> {
+        (self.len() > 1).then(|| {
+            // Both sets are sorted, with Profile before Group in CardId.
+            self.ids
+                .iter()
+                .copied()
+                .map(CardId::Profile)
+                .chain(self.groups.iter().cloned().map(CardId::Group))
+                .collect()
+        })
     }
 }
 
-// Share a single snapshot across all selected cards, including during a
-// concurrent catalog refresh. A single-profile drag needs no allocation.
+// All selected cards share one immutable snapshot for the drag. An ordinary
+// single-card drag needs no selection allocation.
 #[derive(Clone)]
-pub struct ProfileDrag {
-    pub source: u64,
-    selection: Option<Arc<[u64]>>,
+pub struct CardDrag {
+    source: CardId,
+    index: usize,
+    selection: Option<Arc<[CardId]>>,
 }
 
-impl ProfileDrag {
-    pub fn new(source: u64, selected: &Option<Arc<[u64]>>) -> Self {
+#[derive(Debug, PartialEq, Eq)]
+pub enum DropAction {
+    Join,
+    Insert { after: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DropZone {
+    Before,
+    Center,
+    After,
+}
+
+impl DropZone {
+    pub fn at(x: f32, y: f32, width: f32, height: f32) -> Self {
+        const EDGE: f32 = 28.;
+        if x < EDGE || (x <= width - EDGE && y < 0.) {
+            Self::Before
+        } else if x > width - EDGE || y >= height {
+            Self::After
+        } else {
+            Self::Center
+        }
+    }
+}
+
+// Logical pixels per second, proportional to distance into the edge.
+pub fn edge_speed(y: f32, height: f32) -> f32 {
+    const EDGE: f32 = 38.;
+    let top = (EDGE - y).clamp(0., EDGE);
+    let bottom = (EDGE - (height - y)).clamp(0., EDGE);
+    (top - bottom) * 16.
+}
+
+impl CardDrag {
+    pub fn new(source: CardId, index: usize, selected: &Option<Arc<[CardId]>>) -> Self {
         let selection = selected
             .as_ref()
             .filter(|ids| ids.binary_search(&source).is_ok())
             .cloned();
-        Self { source, selection }
+        Self {
+            source,
+            index,
+            selection,
+        }
     }
-    pub fn ids(&self) -> &[u64] {
+
+    pub fn cards(&self) -> &[CardId] {
         self.selection
             .as_deref()
             .unwrap_or_else(|| std::slice::from_ref(&self.source))
+    }
+
+    pub fn profiles(&self) -> Option<Vec<u64>> {
+        self.cards()
+            .iter()
+            .map(|card| match card {
+                CardId::Profile(id) => Some(*id),
+                CardId::Group(_) => None,
+            })
+            .collect()
+    }
+
+    // Both the indicator and the actual drop use this exact decision.
+    pub fn action(
+        &self,
+        target: &CardId,
+        index: usize,
+        inside: bool,
+        zone: DropZone,
+    ) -> Option<DropAction> {
+        if self.cards().binary_search(target).is_ok() {
+            return None;
+        }
+        let after = match zone {
+            DropZone::Before => false,
+            DropZone::After => true,
+            // Groups cannot nest. A center drop moves past the target,
+            // including onto an adjacent card in either direction.
+            DropZone::Center if inside || matches!(self.cards().last(), Some(CardId::Group(_))) => {
+                self.index < index
+            }
+            DropZone::Center => return Some(DropAction::Join),
+        };
+        Some(DropAction::Insert { after })
     }
 }
 
@@ -139,8 +222,8 @@ impl Tile<'_> {
     }
 }
 
-// A group occupies the slot of its first member. The global profile order
-// and therefore MCP indices do not change merely because a group was made.
+// The host supplies the display slots, including those of empty groups.
+// Member order and the order of ungrouped profiles follow the shared catalog.
 pub fn tiles<'a>(
     profiles: &'a [Profile],
     groups: &'a [Group],
@@ -153,30 +236,30 @@ pub fn tiles<'a>(
             .map(Tile::Single)
             .collect();
     }
-    let mut catalog: HashMap<_, _> = groups
-        .iter()
-        .map(|g| (g.id.as_str(), (g, None::<usize>)))
-        .collect();
-    let mut result = Vec::new();
+    let mut members: HashMap<_, Vec<_>> = HashMap::with_capacity(groups.len());
+    let mut singles = Vec::new();
     for profile in profiles {
-        if let Some((group, slot)) = profile.group.as_deref().and_then(|id| catalog.get_mut(id)) {
-            let index = *slot.get_or_insert_with(|| {
-                result.push(Tile::Folder(group, Vec::new()));
-                result.len() - 1
-            });
-            if let Tile::Folder(_, members) = &mut result[index] {
-                members.push(profile);
-            }
+        if let Some(group) = profile.group.as_deref() {
+            members.entry(group).or_default().push(profile);
         } else {
-            result.push(Tile::Single(profile));
+            singles.push(Tile::Single(profile));
         }
     }
+    let mut slots = Vec::new();
+    slots.resize_with(singles.len() + groups.len(), || None);
     for group in groups {
-        if catalog[group.id.as_str()].1.is_none() {
-            result.push(Tile::Folder(group, Vec::new()));
+        let tile = Tile::Folder(group, members.remove(group.id.as_str()).unwrap_or_default());
+        if let Some(slot @ None) = slots.get_mut(group.slot) {
+            *slot = Some(tile);
+        } else {
+            singles.push(tile);
         }
     }
-    result
+    let mut rest = singles.into_iter();
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.or_else(|| rest.next()))
+        .collect()
 }
 
 // Reorder only the visible scope, retaining all other global slots. If any
@@ -234,9 +317,14 @@ mod tests {
         let order = [1, 3, 7, 9].map(CardId::Profile);
         s.select(&order, CardId::Profile(3), false, true);
         let selection = s.drag_selection();
-        let drag = ProfileDrag::new(7, &selection);
-        assert_eq!(drag.ids(), &[3, 7, 9]);
-        assert_eq!(ProfileDrag::new(1, &selection).ids(), &[1]);
+        let drag = CardDrag::new(CardId::Profile(7), 2, &selection);
+        assert_eq!(drag.profiles().unwrap(), [3, 7, 9]);
+        assert_eq!(
+            CardDrag::new(CardId::Profile(1), 0, &selection)
+                .profiles()
+                .unwrap(),
+            [1]
+        );
         s.select(&order, CardId::Profile(7), true, false);
         assert_eq!(s.ids, BTreeSet::from([3, 9]));
         s.select(
@@ -246,13 +334,18 @@ mod tests {
             true,
         );
         assert_eq!(s.ids, BTreeSet::from([1]));
-        assert_eq!(drag.ids(), &[3, 7, 9]);
+        assert_eq!(drag.profiles().unwrap(), [3, 7, 9]);
     }
     #[test]
     fn range_selection_uses_display_order_and_counts_collapsed_groups_once() {
         let groups = ["a", "empty", "b"].map(|id| Group {
             id: id.into(),
             name: id.into(),
+            slot: match id {
+                "a" => 3,
+                "b" => 1,
+                _ => 5,
+            },
         });
         let profiles = [
             profile(7, None),
@@ -273,7 +366,7 @@ mod tests {
         assert_eq!(selection.len(), 4);
         assert_eq!(selection.ids, BTreeSet::from([1, 7]));
         assert_eq!(selection.groups, BTreeSet::from(["a".into(), "b".into()]));
-        assert!(selection.drag_selection().is_none());
+        assert_eq!(selection.drag_selection().unwrap().len(), 4);
         selection.select(&visible, group("empty"), true, true);
         assert_eq!(selection.len(), 6);
         selection.select(&visible, group("b"), true, false);
@@ -324,6 +417,126 @@ mod tests {
     }
 
     #[test]
+    fn row_gaps_never_group_and_scroll_only_runs_at_viewport_edges() {
+        assert_eq!(DropZone::at(125., -2., 320., 96.), DropZone::Before);
+        assert_eq!(DropZone::at(125., 98., 320., 96.), DropZone::After);
+        assert_eq!(edge_speed(44., 540.), 0.);
+        assert_eq!(edge_speed(440., 540.), 0.);
+        assert!(edge_speed(3., 540.) > edge_speed(22., 540.));
+        assert_eq!(edge_speed(3., 540.), -edge_speed(537., 540.));
+    }
+
+    #[test]
+    fn drag_preview_and_drop_distinguish_edges_from_grouping() {
+        use DropAction::{Insert, Join};
+        let group = CardId::Group("folder".into());
+        let p = CardId::Profile(1);
+        let other = CardId::Profile(2);
+        let drag = CardDrag::new(p.clone(), 0, &None);
+        for target in [&group, &other] {
+            for x in [-4., 0., 27.] {
+                assert_eq!(
+                    drag.action(target, 1, false, DropZone::at(x, 40., 320., 96.)),
+                    Some(Insert { after: false })
+                );
+            }
+            for x in [293., 320., 324.] {
+                assert_eq!(
+                    drag.action(target, 1, false, DropZone::at(x, 40., 320., 96.)),
+                    Some(Insert { after: true })
+                );
+            }
+            assert_eq!(
+                drag.action(target, 1, false, DropZone::at(145., 40., 320., 96.)),
+                Some(Join)
+            );
+        }
+        assert_eq!(
+            drag.action(&p, 0, false, DropZone::at(1., 40., 320., 96.)),
+            None
+        );
+        assert_eq!(
+            drag.action(&other, 1, true, DropZone::at(150., 40., 320., 96.)),
+            Some(Insert { after: true })
+        );
+        let back = CardDrag::new(other, 2, &None);
+        assert_eq!(
+            back.action(&p, 0, true, DropZone::at(150., 40., 320., 96.)),
+            Some(Insert { after: false })
+        );
+    }
+
+    #[test]
+    fn mixed_and_folder_drags_never_create_nested_groups() {
+        let a = CardId::Group("a".into());
+        let b = CardId::Group("b".into());
+        let profile = CardId::Profile(8);
+        let mut selection = Selection::default();
+        selection.single(8);
+        selection.select(&[], a.clone(), true, false);
+        let snapshot = selection.drag_selection();
+        for (id, selected) in [(&a, &None), (&a, &snapshot), (&profile, &snapshot)] {
+            let drag = CardDrag::new(id.clone(), 1, selected);
+            assert!(drag.profiles().is_none());
+            assert_eq!(
+                drag.action(&b, 3, false, DropZone::at(160., 40., 320., 96.)),
+                Some(DropAction::Insert { after: true })
+            );
+            assert_eq!(
+                drag.action(&a, 0, false, DropZone::at(160., 40., 320., 96.)),
+                None
+            );
+        }
+        let mixed = CardDrag::new(a, 1, &snapshot);
+        assert_eq!(
+            serde_json::to_value(mixed.cards()).unwrap(),
+            serde_json::json!([8, "a"])
+        );
+        assert_eq!(
+            mixed.action(&profile, 0, false, DropZone::at(160., 40., 320., 96.)),
+            None
+        );
+    }
+
+    #[test]
+    fn empty_and_populated_folders_follow_saved_slots_for_shift_selection() {
+        let groups = [
+            Group {
+                id: "first".into(),
+                name: "A".into(),
+                slot: 3,
+            },
+            Group {
+                id: "empty".into(),
+                name: "B".into(),
+                slot: 1,
+            },
+        ];
+        let profiles = [
+            profile(1, Some("first")),
+            profile(2, None),
+            profile(3, None),
+        ];
+        let order: Vec<_> = tiles(&profiles, &groups, None)
+            .iter()
+            .map(Tile::id)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                CardId::Profile(2),
+                CardId::Group("empty".into()),
+                CardId::Profile(3),
+                CardId::Group("first".into())
+            ]
+        );
+        let mut selection = Selection::default();
+        selection.single(2);
+        selection.select(&order, CardId::Profile(3), false, true);
+        assert_eq!(selection.groups, BTreeSet::from(["empty".into()]));
+    }
+
+    #[test]
     fn narrow_mcp_card_keeps_controls_on_the_title_row() {
         assert!(stack_mcp_controls(720.));
         assert!(stack_mcp_controls(769.));
@@ -337,10 +550,12 @@ mod tests {
             Group {
                 id: "a".into(),
                 name: "그룹 1".into(),
+                slot: 0,
             },
             Group {
                 id: "b".into(),
                 name: "Empty".into(),
+                slot: 2,
             },
         ];
         let profiles = [

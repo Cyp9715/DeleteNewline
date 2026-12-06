@@ -51,7 +51,9 @@ impl Editor {
                                 .child(icon("\u{e700}").text_size(px(13.)))
                                 .child(label(format!("{:02}", i + 1), c.muted))
                                 .on_drag(RuleDrag(i), move |_, _, _, cx| {
-                                    cx.new(|_| DragLabel(format!("{} {}", drag_title, i + 1)))
+                                    cx.new(|_| {
+                                        DragLabel::new(format!("{} {}", drag_title, i + 1), None)
+                                    })
                                 }),
                         )
                         .child(

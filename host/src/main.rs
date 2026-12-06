@@ -5,6 +5,7 @@ mod data;
 mod desktop;
 mod editor;
 mod engine;
+mod grid;
 mod keys;
 mod latest;
 mod mcp;

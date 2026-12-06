@@ -4,6 +4,7 @@ use crate::{
     data::{self, Profile, Settings},
     desktop::{Bus, Event},
     engine,
+    grid::Card,
     keys::Key,
     latest::Latest,
     os,
@@ -91,6 +92,18 @@ impl Editor {
 }
 pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> Value {
     let mut seen = HashSet::new();
+    let slots: std::collections::HashMap<_, _> = if s.groups.is_empty() {
+        Default::default()
+    } else {
+        s.grid()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, card)| match card {
+                Card::Group(id) => Some((id, i)),
+                Card::Profile(_) => None,
+            })
+            .collect()
+    };
     let profiles=s.profiles.iter().map(|p|json!({
         "id":p.id,"group":p.group_id,"name":p.hotkey_name,"note":p.hotkey_comment,
         "input":data::normalize(&p.input_text,1),"shortcut":p.hotkey.display(),
@@ -98,7 +111,7 @@ pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> 
         "rules":p.rules().iter().map(|r|json!({"pattern":r.pattern,"replacement":r.replacement})).collect::<Vec<_>>()
     })).collect::<Vec<_>>();
     json!({"kind":"state","focus":focus,"profiles":profiles,
-        "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name})).collect::<Vec<_>>(),
+        "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name,"slot":slots[&g.id]})).collect::<Vec<_>>(),
         "settings":{"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
             "startup":s.startup,"notify":s.notification,"mcp":s.mcp,"port":s.port}})
 }
@@ -161,8 +174,14 @@ fn delete_selection(s: &mut Settings, a: &Value) -> Result<()> {
         }
     }
     ensure!(found == ids.len(), changed);
+    let mut cards = s.grid();
+    cards.retain(|card| match card {
+        Card::Profile(id) => !ids.contains(id),
+        Card::Group(id) => !groups.contains(id),
+    });
     s.profiles.retain(|p| !ids.contains(&p.id));
     s.groups.retain(|g| !groups.contains(&g.id));
+    s.place_groups(&cards);
     Ok(())
 }
 
@@ -188,6 +207,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
             s.combine(&indices(s, a)?)?;
         }
         "assign" => s.assign(group()?, &indices(s, a)?)?,
+        "arrange" => s.arrange(crate::grid::Move::deserialize(a)?)?,
         "reorder" => {
             let order = indices(s, a)?;
             ensure!(order.len() == s.profiles.len(), "The profile list changed.");

@@ -114,15 +114,53 @@ fn hint(text: &'static str, c: Palette) -> Div {
     label(text, c.muted).text_size(px(12.)).line_height(px(18.))
 }
 
-struct DragLabel(String);
+struct DragLabel {
+    text: String,
+    scroll: Option<(ScrollHandle, std::time::Instant)>,
+}
+
+impl DragLabel {
+    fn new(text: String, scroll: Option<ScrollHandle>) -> Self {
+        Self {
+            text,
+            scroll: scroll.map(|handle| (handle, std::time::Instant::now())),
+        }
+    }
+}
+
 impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Palette::new(cx);
-        card(c)
-            .p_2()
-            .max_w(px(290.))
-            .shadow_md()
-            .child(label(self.0.clone(), c.ink).truncate())
+        let cursor = w.mouse_position();
+        // Only an active drag can schedule another frame. Stop immediately at
+        // a scroll limit or when the pointer leaves the edge of the grid.
+        if let Some((handle, last)) = &mut self.scroll {
+            let bounds = handle.bounds();
+            let now = std::time::Instant::now();
+            let dt = now.duration_since(*last).as_secs_f32().min(0.04);
+            *last = now;
+            if bounds.contains(&cursor) {
+                let speed =
+                    model::edge_speed((cursor.y - bounds.top()).into(), bounds.size.height.into());
+                let mut offset = handle.offset();
+                let y = (offset.y + px(dt * speed)).clamp(-handle.max_offset().height, px(0.));
+                if y != offset.y {
+                    offset.y = y;
+                    handle.set_offset(offset);
+                    w.request_animation_frame();
+                }
+            }
+        }
+        anchored()
+            .position(cursor)
+            .offset(point(px(12.), px(16.)))
+            .child(
+                card(c)
+                    .p_2()
+                    .max_w(px(290.))
+                    .shadow_md()
+                    .child(label(self.text.clone(), c.ink).truncate()),
+            )
     }
 }
 
@@ -142,6 +180,9 @@ impl Editor {
             Page::Settings => self.l("Settings", "설정").into(),
         };
         let saving = self.dirty || self.saving.is_some();
+        // Equal side columns center the group name in the window even though
+        // the back and group actions have different widths.
+        let group_actions = || row().w(px(144.)).flex_shrink_0().gap(px(10.));
         row()
             .flex_shrink_0()
             .gap(px(10.))
@@ -149,7 +190,7 @@ impl Editor {
             .h(px(64.))
             .when(
                 self.page == Page::Grid && self.current_group.is_some(),
-                |x| x.child(self.group_back_button(c, cx)),
+                |x| x.child(group_actions().child(self.group_back_button(c, cx))),
             )
             .when(self.page != Page::Grid, |x| {
                 x.child(
@@ -159,8 +200,11 @@ impl Editor {
             })
             .child(
                 flex()
-                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(self.page == Page::Grid, |x| {
+                        x.text_center().line_clamp(1).text_ellipsis()
+                    })
+                    .when(self.page != Page::Grid, |x| x.truncate())
                     .text_size(px(25.))
                     .child(heading),
             )
@@ -168,14 +212,18 @@ impl Editor {
                 x.when_some(self.active_group().cloned(), |x, g| {
                     let id = g.id.clone();
                     x.child(
-                        small("rename-group", "\u{e70f}", c).on_click(
-                            cx.listener(move |s, _, w, cx| s.group_editor(g.clone(), w, cx)),
-                        ),
-                    )
-                    .child(
-                        button("dissolve-group", c)
-                            .child(self.l("Ungroup", "그룹 해제"))
-                            .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
+                        group_actions()
+                            .justify_end()
+                            .child(small("rename-group", "\u{e70f}", c).on_click(
+                                cx.listener(move |s, _, w, cx| s.group_editor(g.clone(), w, cx)),
+                            ))
+                            .child(
+                                button("dissolve-group", c)
+                                    .child(self.l("Ungroup", "그룹 해제"))
+                                    .on_click(
+                                        cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx)),
+                                    ),
+                            ),
                     )
                 })
             })

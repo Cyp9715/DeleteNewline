@@ -1,3 +1,4 @@
+use crate::grid::Card;
 use crate::{engine::Rule, keys::Key};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -31,6 +32,8 @@ fn fresh_id() -> u64 {
 pub struct Group {
     pub id: Uuid,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_index: Option<usize>,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -297,6 +300,7 @@ impl Settings {
             self.groups.push(Group {
                 id,
                 name: name.into(),
+                grid_index: None,
             });
             Ok(id)
         }
@@ -309,6 +313,19 @@ impl Settings {
             !indices.is_empty() && indices.iter().all(|&i| i < self.profiles.len()),
             "Invalid profile indices"
         );
+        if id.is_some() && indices.iter().any(|&i| self.profiles[i].group_id.is_none()) {
+            let removed: HashSet<_> = indices
+                .iter()
+                .map(|&i| Card::Profile(self.profiles[i].id))
+                .collect();
+            let mut cards = self.grid();
+            cards.retain(|card| !removed.contains(card));
+            self.place_groups(&cards);
+        }
+        self.set_membership(id, indices);
+        Ok(())
+    }
+    fn set_membership(&mut self, id: Option<Uuid>, indices: &[usize]) {
         for &i in indices {
             if self.profiles[i].group_id != id {
                 let p = Arc::make_mut(&mut self.profiles[i]);
@@ -316,7 +333,6 @@ impl Settings {
                 p.renew();
             }
         }
-        Ok(())
     }
     pub fn combine(&mut self, indices: &[usize]) -> Result<Uuid> {
         ensure!(
@@ -333,13 +349,30 @@ impl Settings {
         while names.contains(&format!("{prefix} {n}").to_lowercase()) {
             n += 1;
         }
+        // The last profile is the drop target. Replace it in place instead
+        // of jumping to the first dragged profile in the catalog.
+        let mut cards = self.grid();
+        let (target, sources) = indices.split_last().unwrap();
+        let removed: HashSet<_> = sources
+            .iter()
+            .map(|&i| Card::Profile(self.profiles[i].id))
+            .collect();
+        cards.retain(|card| !removed.contains(card));
         let id = self.upsert_group(None, &format!("{prefix} {n}"))?;
-        self.assign(Some(id), indices)?;
+        let target = Card::Profile(self.profiles[*target].id);
+        if let Some(card) = cards.iter_mut().find(|c| **c == target) {
+            *card = Card::Group(id);
+        }
+        self.place_groups(&cards);
+        self.set_membership(Some(id), indices);
         Ok(id)
     }
     pub fn dissolve(&mut self, id: Uuid) -> Result<()> {
         let i = self.group(id)?;
+        let mut cards = self.grid();
+        cards.retain(|c| *c != Card::Group(id));
         self.groups.remove(i);
+        self.place_groups(&cards);
         for p in &mut self.profiles {
             if p.group_id == Some(id) {
                 let p = Arc::make_mut(p);

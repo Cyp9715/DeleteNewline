@@ -126,8 +126,13 @@ impl Editor {
             }
         })
         .detach();
-        cx.observe_window_activation(window, |s, w, _| s.record_state(w))
-            .detach();
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                cx.stop_active_drag(w);
+            }
+            s.record_state(w)
+        })
+        .detach();
         cx.observe_window_appearance(window, |s, w, cx| {
             if s.settings.theme == "Default" {
                 s.apply_theme(w, cx);
@@ -495,7 +500,9 @@ impl Editor {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        if self.popup.is_some() {
+        if key == "escape" && cx.stop_active_drag(w) {
+            // Cancelling a drag keeps the selection and open group intact.
+        } else if self.popup.is_some() {
             if key == "escape" {
                 self.popup = None;
                 w.focus(&self.root);

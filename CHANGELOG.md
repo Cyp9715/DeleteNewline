@@ -3,10 +3,11 @@
 ## 4.0.0 — 2026-12-06
 
 - Drop profiles onto one another to create a group, or onto a collapsed group to add them. Move several profiles in one operation. Remove the search and group creation controls.
+- Reorder whole groups, empty groups and mixed selections by dragging. Show an insertion line for sorting and highlight the card for grouping. Persist group positions without changing profile indices when moving just a group. Scroll at the edges during a drag.
 - Use short Import and Export labels. Keep the port and toggle visible on narrow settings pages. Enable the loopback MCP server by default and preserve existing preferences.
 - Move the tray host, global hotkeys, clipboard, settings, MCP server and offline command to Rust. Remove the managed runtime from the installer. Check imported patterns for differences in .NET-only syntax and Unicode matching.
 - Keep the original GPUI profile cards, editor and settings layout. Remove the sidebar and the redundant heading above the profile list.
-- Wrap fixed-width profile and group cards without a top toolbar. The Settings icon floats at the lower left and the add button at the lower right. Neither reserves space in the grid. Maintain the bundled Codex skill automatically without adding controls to Settings.
+- Match top and left margins around the fixed-width cards. Center group titles and keep deletion in the context menu and the Delete key. The Settings icon floats at the lower left and the add button at the lower right. Neither reserves space in the grid. Maintain the bundled Codex skill automatically without adding controls to Settings.
 - Close the editor process when the window closes. Keep an event-driven Windows tray host for shortcuts and the optional local MCP server.
 - Remove the screen capture and optical character recognition components, settings and MCP tools.
 - Select groups and profiles together with Ctrl and Shift. Right-click a group to ungroup it or delete it with its profiles. Inside a group, right-click selected profiles to move them out or delete them. Confirm the total before deleting, and cancel the entire operation if membership changes.

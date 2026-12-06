@@ -1,7 +1,8 @@
 use super::*;
-use crate::model::{self, ProfileDrag, Tile};
+use crate::model::{self, CardDrag, DropAction, Tile};
 
 const TILE_WIDTH: f32 = 320.;
+const GAP: f32 = 8.;
 
 impl Editor {
     pub(super) fn active_group(&self) -> Option<&Group> {
@@ -57,13 +58,15 @@ impl Editor {
         self.navigate(Page::Grid, w, cx);
     }
 
-    fn drop_into(&mut self, drag: &ProfileDrag, group: Option<&str>, cx: &mut Cx) {
+    fn drop_into(&mut self, drag: &CardDrag, group: Option<&str>, cx: &mut Cx) {
         if self.current_group.as_deref() == group {
             return;
         }
-        self.send(json!({"op":"assign","ids":drag.ids(),"group":group}));
-        self.selection = Selection::default();
-        cx.notify();
+        if let Some(ids) = drag.profiles() {
+            self.send(json!({"op":"assign","ids":ids,"group":group}));
+            self.selection = Selection::default();
+            cx.notify();
+        }
     }
 
     pub(super) fn group_back_button(&self, c: Palette, cx: &mut Cx) -> Stateful<Div> {
@@ -72,70 +75,105 @@ impl Editor {
             .child(icon("\u{e72b}"))
             .child(self.l("All", "전체"))
             .on_click(cx.listener(|s, _, w, cx| s.enter_group(None, w, cx)))
-            .drag_over::<ProfileDrag>(move |x, _, _, _| x.bg(c.tint).text_color(c.accent))
-            .on_drop(cx.listener(|s, drag: &ProfileDrag, w, cx| {
+            .drag_over::<CardDrag>(move |x, _, _, _| x.bg(c.tint).text_color(c.accent))
+            .on_drop(cx.listener(|s, drag: &CardDrag, w, cx| {
                 s.drop_into(drag, None, cx);
                 s.enter_group(None, w, cx);
             }))
     }
 
-    fn reorder_drop(&self, drag: &ProfileDrag, target: u64, after: bool) {
-        if let Some(ids) = model::reorder(
-            &self.profiles,
-            self.current_group.as_deref(),
-            drag.ids(),
-            target,
-            after,
-        ) {
-            self.send(json!({"op":"reorder","ids":ids}));
+    fn drop_card(&mut self, drag: &CardDrag, target: &CardId, action: DropAction, cx: &mut Cx) {
+        match action {
+            DropAction::Join => match target {
+                CardId::Group(id) => self.drop_into(drag, Some(id), cx),
+                CardId::Profile(id) => {
+                    if let Some(mut ids) = drag.profiles() {
+                        ids.push(*id);
+                        self.send(json!({"op":"combine","ids":ids}));
+                        self.selection = Selection::default();
+                        cx.notify();
+                    }
+                }
+            },
+            DropAction::Insert { after } => {
+                if let Some(group) = &self.current_group {
+                    if let CardId::Profile(id) = target
+                        && let Some(ids) = drag.profiles()
+                        && let Some(order) =
+                            model::reorder(&self.profiles, Some(group), &ids, *id, after)
+                    {
+                        self.send(json!({"op":"reorder","ids":order}));
+                    }
+                } else {
+                    self.send(
+                        json!({"op":"arrange","cards":drag.cards(),"target":target,"after":after}),
+                    );
+                }
+            }
         }
     }
 
-    fn order_edge(&self, id: u64, after: bool, c: Palette, cx: &mut Cx) -> Stateful<Div> {
-        // Child drop targets receive the mouse-up before the card's center.
-        div()
-            .id((if after { "after" } else { "before" }, id))
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(21.))
-            .when(after, |x| x.right_0())
-            .when(!after, |x| x.left_0())
-            .drag_over::<ProfileDrag>(move |x, _, _, _| {
-                let x = x.bg(c.accent.opacity(0.15)).border_color(c.accent);
-                if after {
-                    x.border_r_4()
-                } else {
-                    x.border_l_4()
-                }
-            })
-            .on_drop(
-                cx.listener(move |s, drag: &ProfileDrag, _, _| s.reorder_drop(drag, id, after)),
-            )
-    }
-
-    fn single_tile(
+    // One hit area per card extends halfway through the gap. The preview
+    // and mouse-up use the same measured bounds even after a resize.
+    fn drop_area(
         &self,
-        p: &Profile,
-        selection: &Option<Arc<[u64]>>,
+        target: CardId,
+        index: usize,
+        layout: &ScrollHandle,
         c: Palette,
         cx: &mut Cx,
-    ) -> Stateful<Div> {
+    ) -> Div {
+        let inside = self.current_group.is_some();
+        let layout = layout.clone();
+        let action = move |drag: &CardDrag, id: &CardId, w: &Window| {
+            let bounds = layout.bounds_for_item(index)?;
+            let mouse = w.mouse_position() - bounds.origin;
+            let zone = model::DropZone::at(
+                mouse.x.into(),
+                mouse.y.into(),
+                bounds.size.width.into(),
+                bounds.size.height.into(),
+            );
+            drag.action(id, index, inside, zone)
+        };
+        let indicator = action.clone();
+        let hover = target.clone();
+        let selected = match &target {
+            CardId::Group(g) => self.selection.groups.contains(g),
+            CardId::Profile(id) => self.selection.ids.contains(id),
+        };
+        let inset = px(-GAP / 2. - if selected { 2. } else { 1. });
+        div()
+            .absolute()
+            .inset(inset)
+            .drag_over::<CardDrag>(move |style, drag, w, _| match indicator(drag, &hover, w) {
+                Some(DropAction::Join) => style
+                    .rounded(px(8.))
+                    .bg(c.accent.opacity(0.14))
+                    .border_2()
+                    .border_color(c.accent),
+                Some(DropAction::Insert { after: false }) => {
+                    style.border_l_4().border_color(c.accent)
+                }
+                Some(DropAction::Insert { after: true }) => {
+                    style.border_r_4().border_color(c.accent)
+                }
+                None => style,
+            })
+            .on_drop(cx.listener(move |s, drag: &CardDrag, w, cx| {
+                if let Some(action) = action(drag, &target, w) {
+                    s.drop_card(drag, &target, action, cx);
+                }
+            }))
+    }
+
+    fn single_tile(&self, p: &Profile, c: Palette, cx: &mut Cx) -> Stateful<Div> {
         let id = p.id;
         let selected = self.selection.ids.contains(&id);
         let name = if p.name.is_empty() {
             self.l("Untitled", "이름 없음").to_owned()
         } else {
             p.name.clone()
-        };
-        let drag = ProfileDrag::new(id, selection);
-        let ids = drag.ids();
-        let drag_name = if ids.len() == 1 {
-            name.clone()
-        } else if self.settings.ko {
-            format!("프로필 {}개", ids.len())
-        } else {
-            format!("{} profiles", ids.len())
         };
         col()
             .id(("profile", id))
@@ -188,37 +226,6 @@ impl Editor {
                     cx.notify();
                 }),
             )
-            // A mixed selection cannot be dragged into another folder. Never
-            // move only the profiles while leaving selected groups behind.
-            .when(!selected || self.selection.groups.is_empty(), |x| {
-                x.on_drag(drag, move |_, _, _, cx| {
-                    cx.new(|_| DragLabel(drag_name.clone()))
-                })
-            })
-            .drag_over::<ProfileDrag>(move |x, drag, _, _| {
-                if drag.ids().binary_search(&id).is_ok() {
-                    x
-                } else {
-                    x.bg(c.tint).border_color(c.accent)
-                }
-            })
-            .on_drop(cx.listener(move |s, drag: &ProfileDrag, _, cx| {
-                if drag.ids().binary_search(&id).is_ok() {
-                    return;
-                }
-                if s.current_group.is_some() {
-                    let position = |i| s.profiles.iter().position(|p| p.id == i);
-                    s.reorder_drop(drag, id, position(drag.source) < position(id));
-                } else {
-                    let mut ids = drag.ids().to_vec();
-                    ids.push(id);
-                    s.send(json!({"op":"combine","ids":ids}));
-                    s.selection = Selection::default();
-                    cx.notify();
-                }
-            }))
-            .child(self.order_edge(id, false, c, cx))
-            .child(self.order_edge(id, true, c, cx))
     }
 
     fn folder_tile(
@@ -342,41 +349,53 @@ impl Editor {
                     cx.notify();
                 }),
             )
-            .drag_over::<ProfileDrag>(move |style, _, _, _| style.bg(c.tint).border_color(c.accent))
-            .on_drop(
-                cx.listener(move |s, drag: &ProfileDrag, _, cx| {
-                    s.drop_into(drag, Some(&group), cx)
-                }),
-            )
     }
 
     pub(super) fn grid(&self, c: Palette, cx: &mut Cx) -> Div {
         let items = model::tiles(&self.profiles, &self.groups, self.current_group.as_deref());
         let selection = self.selection.drag_selection();
+        let layout = ScrollHandle::new();
         let mut cards = div()
+            .id("cards")
+            .track_scroll(&layout)
             .flex()
             .flex_wrap()
             .items_start()
             .content_start()
-            .gap(px(8.))
+            .gap(px(GAP))
             .w_full()
             .flex_shrink_0();
         let empty = items.is_empty();
-        for item in items {
-            cards = cards.child(match item {
-                Tile::Single(p) => self.single_tile(p, &selection, c, cx),
-                Tile::Folder(g, items) => self.folder_tile(g, &items, c, cx),
-            });
+        for (index, item) in items.into_iter().enumerate() {
+            let id = item.id();
+            let drag = CardDrag::new(id.clone(), index, &selection);
+            let count = drag.cards().len();
+            let (card, name) = match item {
+                Tile::Single(p) => (self.single_tile(p, c, cx), &p.name),
+                Tile::Folder(g, members) => (self.folder_tile(g, &members, c, cx), &g.name),
+            };
+            let caption = if count == 1 {
+                if name.is_empty() {
+                    self.l("Untitled", "이름 없음").to_owned()
+                } else {
+                    name.clone()
+                }
+            } else if self.settings.ko {
+                format!("{count}개 항목")
+            } else {
+                format!("{count} items")
+            };
+            let scroll = self.grid_scroll.clone();
+            cards = cards.child(
+                card.relative()
+                    .on_drag(drag, move |_, _, _, cx| {
+                        cx.new(|_| DragLabel::new(caption.clone(), Some(scroll.clone())))
+                    })
+                    .child(self.drop_area(id, index, &layout, c, cx)),
+            );
         }
-        let corner = |id: &'static str, tip: &'static str| {
-            row()
-                .id(id)
-                .occlude()
-                .size(px(40.))
-                .justify_center()
-                .cursor_pointer()
-                .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-        };
+        let settings_tip = self.l("Settings", "설정");
+        let add_tip = self.l("Add profile", "프로필 추가");
         col()
             .relative()
             .min_h_0()
@@ -389,6 +408,7 @@ impl Editor {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(18.))
+                    .when(self.current_group.is_none(), |x| x.pt(px(18.)))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
                             s.selection = Selection::default();
@@ -422,61 +442,37 @@ impl Editor {
                     })
                     .child(cards),
             )
-            // Keep floating controls outside the scrollable content. Only the
-            // individual controls intercept clicks over the cards.
-            .child(
-                corner("settings", self.l("Settings", "설정"))
-                    .absolute()
-                    .left(px(12.))
-                    .bottom(px(2.))
-                    .text_color(c.muted)
-                    .hover(move |x| x.text_color(c.accent))
-                    .child(icon("\u{e713}").text_size(px(17.)))
-                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
-            )
-            .child(
-                row()
-                    .absolute()
-                    .bottom(px(2.))
-                    .right(px(12.))
-                    .gap(px(12.))
-                    .when(!self.selection.is_empty(), |x| {
-                        let count = self.selection.len();
-                        let caption = if self.settings.ko {
-                            format!("{count}개 선택")
-                        } else {
-                            format!("{count} selected")
-                        };
-                        let tip = self.l("Delete selection", "선택 항목 삭제");
-                        x.child(
-                            row()
-                                .occlude()
-                                .bg(c.panel)
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(c.border)
-                                .h(px(40.))
-                                .pl(px(12.))
-                                .pr(px(4.))
-                                .gap(px(8.))
-                                .child(label(caption, c.ink))
-                                .child(
-                                    small("remove-selected", "\u{e74d}", c)
-                                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-                                        .on_click(cx.listener(|s, _, w, cx| s.delete(w, cx))),
-                                ),
-                        )
-                    })
-                    .child(
-                        corner("add", self.l("Add profile", "프로필 추가"))
-                            .text_color(c.accent)
-                            .hover(move |x| x.text_color(c.ink))
-                            .child(icon("\u{e710}").text_size(px(20.)))
-                            .on_click(cx.listener(|s, _, _, _| {
-                                s.send(json!({"op":"new","group":s.current_group}))
-                            })),
-                    ),
-            )
+            // Let drops through to the last row under the floating controls.
+            .when(!cx.has_active_drag(), |x| {
+                x.child(
+                    small("settings", "\u{e713}", c)
+                        .absolute()
+                        .left(px(18.))
+                        .bottom(px(18.))
+                        .occlude()
+                        .size(px(40.))
+                        .bg(c.panel)
+                        .border_1()
+                        .border_color(c.border)
+                        .tooltip(move |w, cx| Tooltip::new(settings_tip).build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Settings, w, cx))),
+                )
+                .child(
+                    action("add", c)
+                        .absolute()
+                        .bottom(px(18.))
+                        .right(px(18.))
+                        .occlude()
+                        .size(px(56.))
+                        .rounded_full()
+                        .shadow_md()
+                        .tooltip(move |w, cx| Tooltip::new(add_tip).build(w, cx))
+                        .child(icon("\u{e710}").text_size(px(20.)))
+                        .on_click(cx.listener(|s, _, _, _| {
+                            s.send(json!({"op":"new","group":s.current_group}))
+                        })),
+                )
+            })
     }
 
     pub(super) fn popup_view(
