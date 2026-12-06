@@ -6,6 +6,17 @@ const GAP: f32 = 8.;
 const GRID_INSET: f32 = 18.;
 const BUTTON_SIZE: f32 = 42.;
 const TILE_RADIUS: f32 = 5.;
+const INSERT_WIDTH: Pixels = px(4.);
+
+// Each hit area extends to the middle of the gap. Approaching a gap from
+// either card must put the line in exactly the same place.
+fn insertion_line(area: Bounds<Pixels>, after: bool) -> Bounds<Pixels> {
+    let center = if after { area.right() } else { area.left() };
+    Bounds::new(
+        point(center - INSERT_WIDTH * 0.5, area.top() + px(GAP * 0.5)),
+        size(INSERT_WIDTH, area.size.height - px(GAP)),
+    )
+}
 
 fn grid_button(id: &'static str, path: &'static str, size: f32) -> Stateful<Div> {
     row()
@@ -252,32 +263,40 @@ impl Editor {
             drag.action(id, index, inside, zone)
         };
         let area = div().absolute().inset(px(-GAP / 2.));
-        // Hit testing includes half the gap. Paint on the measured outer
-        // card, even in the first frame after the pointer enters the gap.
+        // Only grouping shades the destination. Reordering leaves the
+        // card untouched and marks the insertion point in the gap.
         let area = if let Some(DragOrigin::Cards(drag)) = &self.dragging {
             let drag = drag.clone();
             let hover = target.clone();
             let indicator = action.clone();
-            area.child(
+            // Adjacent hit areas share their boundary. Use GPUI's topmost
+            // hit for both the preview and the drop, including in row gaps.
+            area.block_mouse_except_scroll().child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, w, _| {
-                        if !bounds.contains(&w.mouse_position()) {
+                    |bounds, w, _| {
+                        bounds
+                            .contains(&w.mouse_position())
+                            .then(|| w.insert_hitbox(bounds, HitboxBehavior::Normal))
+                    },
+                    move |bounds, hit, w, _| {
+                        if !hit.is_some_and(|hit| hit.is_hovered(w)) {
                             return;
                         }
                         let Some(action) = indicator(&drag, &hover, w) else {
                             return;
                         };
-                        let rect = bounds.inset(px(GAP / 2.));
-                        let mut mark = outline(rect, c.drag, BorderStyle::Solid)
-                            .background(c.drag.opacity(0.13))
-                            .corner_radii(px(TILE_RADIUS))
-                            .border_widths(px(2.));
-                        match action {
-                            DropAction::Join => mark = mark.background(c.drag.opacity(0.22)),
-                            DropAction::Insert { after: false } => mark.border_widths.left = px(4.),
-                            DropAction::Insert { after: true } => mark.border_widths.right = px(4.),
-                        }
+                        let mark = match action {
+                            DropAction::Join => {
+                                outline(bounds.inset(px(GAP / 2.)), c.drag, BorderStyle::Solid)
+                                    .background(c.drag.opacity(0.22))
+                                    .corner_radii(px(TILE_RADIUS))
+                                    .border_widths(px(2.))
+                            }
+                            DropAction::Insert { after } => {
+                                fill(insertion_line(bounds, after), c.drag)
+                                    .corner_radii(INSERT_WIDTH * 0.5)
+                            }
+                        };
                         w.paint_quad(mark);
                     },
                 )
@@ -949,5 +968,24 @@ impl Editor {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, GAP, GRID_INSET, TILE_WIDTH, insertion_line, point, px, size};
+
+    #[test]
+    fn either_side_of_a_gap_paints_the_same_line_without_covering_a_card() {
+        let card = |x| Bounds::new(point(px(x), px(18.)), size(px(TILE_WIDTH), px(92.)));
+        let left = card(GRID_INSET);
+        let right = card(GRID_INSET + TILE_WIDTH + GAP);
+        let marker = |card: Bounds<_>, after| insertion_line(card.inset(px(-GAP / 2.)), after);
+        let line = marker(left, true);
+        assert_eq!(line, marker(right, false));
+        assert!(line.left() > left.right() && line.right() < right.left());
+        assert_eq!((line.top(), line.bottom()), (left.top(), left.bottom()));
+        assert!(marker(left, false).left() > px(0.));
+        assert!(marker(right, true).right() < right.right() + px(GRID_INSET - 8.));
     }
 }

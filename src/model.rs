@@ -131,10 +131,11 @@ pub enum DropZone {
 
 impl DropZone {
     pub fn at(x: f32, y: f32, width: f32, height: f32) -> Self {
-        const EDGE: f32 = 28.;
-        if x < EDGE || (x <= width - EDGE && y < 0.) {
+        // Each outer fifth reorders. The middle three fifths can group.
+        let edge = width / 5.;
+        if x < edge || (x < width - edge && y < 0.) {
             Self::Before
-        } else if x > width - EDGE || y >= height {
+        } else if x >= width - edge || y >= height {
             Self::After
         } else {
             Self::Center
@@ -435,22 +436,24 @@ mod tests {
         let other = CardId::Profile(2);
         let drag = CardDrag::new(p.clone(), 0, &None);
         for target in [&group, &other] {
-            for x in [-4., 0., 27.] {
+            for x in [-4., 0., 27., 48., 63.9] {
                 assert_eq!(
                     drag.action(target, 1, false, DropZone::at(x, 40., 320., 96.)),
                     Some(Insert { after: false })
                 );
             }
-            for x in [293., 320., 324.] {
+            for x in [256., 272., 293., 320., 324.] {
                 assert_eq!(
                     drag.action(target, 1, false, DropZone::at(x, 40., 320., 96.)),
                     Some(Insert { after: true })
                 );
             }
-            assert_eq!(
-                drag.action(target, 1, false, DropZone::at(145., 40., 320., 96.)),
-                Some(Join)
-            );
+            for x in [64., 145., 160., 255.9] {
+                assert_eq!(
+                    drag.action(target, 1, false, DropZone::at(x, 40., 320., 92.)),
+                    Some(Join)
+                );
+            }
         }
         assert_eq!(
             drag.action(&p, 0, false, DropZone::at(1., 40., 320., 96.)),
