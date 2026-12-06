@@ -32,6 +32,8 @@ fn fresh_id() -> u64 {
 pub struct Group {
     pub id: Uuid,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid_index: Option<usize>,
 }
@@ -55,10 +57,20 @@ pub struct Profile {
     pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<Uuid>,
-    #[serde(default, deserialize_with = "nullable")]
-    pub hotkey_name: String,
-    #[serde(default, deserialize_with = "nullable")]
-    pub hotkey_comment: String,
+    #[serde(
+        rename = "HotkeyName",
+        alias = "RegexName",
+        default,
+        deserialize_with = "nullable"
+    )]
+    pub regex_name: String,
+    #[serde(
+        rename = "HotkeyComment",
+        alias = "Description",
+        default,
+        deserialize_with = "nullable"
+    )]
+    pub description: String,
     #[serde(default, deserialize_with = "nullable")]
     pub hotkey: Key,
     #[serde(default, deserialize_with = "nullable")]
@@ -93,12 +105,12 @@ pub fn detect(text: &str, legacy: bool) -> u8 {
     0
 }
 impl Profile {
-    pub fn new(name: &str) -> Self {
+    pub fn new(regex_name: &str) -> Self {
         Self {
             id: fresh_id(),
             group_id: None,
-            hotkey_name: name.into(),
-            hotkey_comment: String::new(),
+            regex_name: regex_name.into(),
+            description: String::new(),
             hotkey: Key::default(),
             regex_chain: Chain::default(),
             input_text: String::new(),
@@ -134,7 +146,7 @@ impl Profile {
         self.test_input_line_ending = Some(ending);
     }
     pub fn dto(&self, i: usize) -> Value {
-        json!({"index":i,"groupId":self.group_id,"name":self.hotkey_name,"comment":self.hotkey_comment,"inputText":self.input_text,
+        json!({"index":i,"groupId":self.group_id,"name":self.regex_name,"comment":self.description,"inputText":self.input_text,
             "hotkey":self.hotkey.dto(),"chain":self.rules().iter().map(|r|json!({"regex":r.pattern,"replace":r.replacement})).collect::<Vec<_>>()})
     }
 }
@@ -217,7 +229,7 @@ impl Settings {
     }
     pub fn starter(&self) -> Profile {
         let mut p = Profile::new(self.l("Remove line breaks", "줄바꿈 정리"));
-        p.hotkey_comment = self
+        p.description = self
             .l(
                 "Replace line breaks with a single space.",
                 "줄바꿈을 공백 한 칸으로 바꿉니다.",
@@ -281,7 +293,12 @@ impl Settings {
             .position(|g| g.id == id)
             .context("Unknown groupId.")
     }
-    pub fn upsert_group(&mut self, id: Option<Uuid>, name: &str) -> Result<Uuid> {
+    pub fn upsert_group(
+        &mut self,
+        id: Option<Uuid>,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<Uuid> {
         let name = name.trim();
         ensure!(
             !name.is_empty()
@@ -294,12 +311,17 @@ impl Settings {
         if let Some(id) = id {
             let i = self.group(id)?;
             self.groups[i].name = name.into();
+            // Older clients only send the name. An explicit empty string clears the description.
+            if let Some(text) = description {
+                self.groups[i].description = text.trim().into();
+            }
             Ok(id)
         } else {
             let id = Uuid::new_v4();
             self.groups.push(Group {
                 id,
                 name: name.into(),
+                description: description.unwrap_or_default().trim().into(),
                 grid_index: None,
             });
             Ok(id)
@@ -358,7 +380,7 @@ impl Settings {
             .map(|&i| Card::Profile(self.profiles[i].id))
             .collect();
         cards.retain(|card| !removed.contains(card));
-        let id = self.upsert_group(None, &format!("{prefix} {n}"))?;
+        let id = self.upsert_group(None, &format!("{prefix} {n}"), None)?;
         let target = Card::Profile(self.profiles[*target].id);
         if let Some(card) = cards.iter_mut().find(|c| **c == target) {
             *card = Card::Group(id);
@@ -400,16 +422,28 @@ impl Settings {
         if changed {
             ensure!(
                 p.hotkey.allowed(),
-                "Choose a modifier and a non-reserved shortcut."
+                self.l(
+                    "Choose a modifier and a non-reserved shortcut.",
+                    "시스템에서 사용하는 단축키입니다. 다른 조합을 선택하세요."
+                )
             );
-            ensure!(
-                !self
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .any(|(i, old)| Some(i) != index && old.hotkey == p.hotkey),
-                "Shortcut already in use."
-            );
+            if let Some((_, owner)) = self
+                .profiles
+                .iter()
+                .enumerate()
+                .find(|(i, old)| Some(*i) != index && old.hotkey == p.hotkey)
+            {
+                let shortcut = p.hotkey.display();
+                let name = if owner.regex_name.is_empty() {
+                    self.l("Untitled", "이름 없음")
+                } else {
+                    &owner.regex_name
+                };
+                if self.ko() {
+                    anyhow::bail!("‘{name}’에서 {shortcut} 단축키를 이미 사용하고 있습니다.");
+                }
+                anyhow::bail!("{shortcut} is already assigned to “{name}”.");
+            }
         }
         let strict = changed.then_some(p.hotkey);
         if let Some(i) = index {
@@ -597,7 +631,7 @@ mod tests {
         s.profiles.push(Arc::new(Profile::new("날짜")));
         s.profiles
             .push(Arc::new(Profile::new("2026-01-01T00:00:00Z")));
-        s.upsert_group(None, "그룹 1").unwrap();
+        s.upsert_group(None, "그룹 1", None).unwrap();
         let g = s.combine(&[0, 1]).unwrap();
         assert_eq!(s.name(Some(g)), Some("그룹 2"));
         assert!(s.combine(&[0, 2]).is_err());
@@ -609,7 +643,7 @@ mod tests {
         assert_eq!(t.profiles[0].group_id, Some(g));
         t.dissolve(g).unwrap();
         assert!(t.profiles[0].group_id.is_none());
-        assert_eq!(t.profiles[2].hotkey_name, "2026-01-01T00:00:00Z");
+        assert_eq!(t.profiles[2].regex_name, "2026-01-01T00:00:00Z");
         t.profiles.clear();
         t.save(&file).unwrap();
         assert!(Settings::load(&file, true).unwrap().0.profiles.is_empty());

@@ -133,9 +133,14 @@ def smoke(exe, folder):
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
         assert len(tools) == 14
         assert tools["apply_regex_profile"]["annotations"]["readOnlyHint"]
-        group = tool("upsert_regex_group", name="문서")["groupId"]
+        assert "description" in tools["upsert_regex_group"]["inputSchema"]["properties"]
+        description = "문서와 PDF에서 가져온 문장 정리"
+        group = tool("upsert_regex_group", name="초안", description=description)["groupId"]
+        assert tool("upsert_regex_group", groupId=group, name="문서")["description"] == description
         tool("assign_regex_group", groupId=group, profileIndices=[0])
         assert tool("get_regex_groups")["groups"][0]["profileIndices"] == [0]
+        assert tool("get_regex_profiles")["groups"][0]["description"] == description
+        assert cli()["groups"][0]["description"] == description
         before = settings.read_bytes()
         assert cli()["profiles"][0]["groupName"] == "문서"
         result = tool("apply_regex_profile", **request)
@@ -169,6 +174,9 @@ def smoke(exe, folder):
     assert cli(request)["output"] == "자료 검증 📚"
     with started(command, port, folder):
         assert tool("apply_regex_profile", **request)["output"] == "자료 검증 📚"
+        assert tool("get_regex_groups")["groups"][0]["description"] == description
+        tool("upsert_regex_group", groupId=group, name="문서", description="")
+        assert cli()["groups"][0]["description"] == ""
         tool("delete_regex_group", groupId=group)
         inventory = cli()
         assert not inventory["groups"] and len(inventory["profiles"]) == 2

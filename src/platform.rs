@@ -24,6 +24,34 @@ fn hwnd(window: &Window) -> Option<HWND> {
     }
 }
 
+// GPUI paints one editor window per UI thread. Copy only the last painted
+// rectangle here; Win32 can re-enter during layout, so never borrow a view.
+thread_local! {
+    static EDGE_THUMB: std::cell::Cell<Option<(HWND, RECT)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn track_thumb(window: &Window, bounds: Option<gpui::Bounds<gpui::Pixels>>) {
+    let scale = window.scale_factor();
+    let physical = |p: gpui::Pixels| (f32::from(p) * scale).round() as i32;
+    EDGE_THUMB.set(bounds.and_then(|b| {
+        Some((
+            hwnd(window)?,
+            RECT {
+                left: physical(b.left()),
+                right: physical(b.right()),
+                top: physical(b.top()),
+                bottom: physical(b.bottom()),
+            },
+        ))
+    }));
+}
+
+fn over_thumb(h: HWND, p: POINT) -> bool {
+    EDGE_THUMB.get().is_some_and(|(owner, r)| {
+        owner == h && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    })
+}
+
 // The visible sides and bottom of a standard DWM frame can be just one or
 // two physical pixels wide. Keep the native title bar and extend these three
 // resize targets a short distance into the client area, in logical pixels.
@@ -76,6 +104,9 @@ unsafe extern "system" fn resize_frame(
                 if ScreenToClient(h, &mut point) == 0 || GetClientRect(h, &mut client) == 0 {
                     return native;
                 }
+                if native as u32 == HTCLIENT && over_thumb(h, point) {
+                    return native;
+                }
                 return resize_target(native as u32, point, client, GetDpiForWindow(h)) as LRESULT;
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP
@@ -86,6 +117,7 @@ unsafe extern "system" fn resize_frame(
                 return DefWindowProcW(h, msg, wp, lp);
             }
             WM_NCDESTROY => {
+                EDGE_THUMB.set(None);
                 RemoveWindowSubclass(h, Some(resize_frame), id);
             }
             _ => {}
@@ -199,6 +231,25 @@ pub fn virtual_key(key: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumb_owns_only_its_pixels_on_the_matching_window() {
+        let h = std::ptr::dangling_mut();
+        EDGE_THUMB.set(Some((
+            h,
+            RECT {
+                left: 1014,
+                top: 9,
+                right: 1026,
+                bottom: 300,
+            },
+        )));
+        assert!(over_thumb(h, POINT { x: 1025, y: 299 }));
+        assert!(!over_thumb(h, POINT { x: 1025, y: 300 }));
+        assert!(!over_thumb(h, POINT { x: 1026, y: 120 }));
+        assert!(!over_thumb(std::ptr::null_mut(), POINT { x: 1025, y: 120 }));
+        EDGE_THUMB.set(None);
+    }
 
     #[test]
     fn resize_grip_scales_without_covering_the_title_bar_or_controls() {

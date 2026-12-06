@@ -2,6 +2,15 @@ use super::*;
 
 struct RuleDrag(usize);
 
+// Bubble through the text control first, then stop before the row can
+// start a drag. Selecting a pattern must never move its rule.
+fn rule_input(input: Input) -> Div {
+    div()
+        .w_full()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(input)
+}
+
 fn section(text: &'static str) -> Div {
     title(text).mt(px(14.)).mb(px(2.)).ml(px(3.))
 }
@@ -30,79 +39,72 @@ impl Editor {
             shortcut
         };
         let mut rules=card(c).gap(px(12.))
-            .child(hint(self.l("Rules run in sequence. Drag to reorder. Replacements accept $1, \\n and \\t.",
-                "정규표현식을 순서대로 적용합니다. 항목을 끌어 순서를 바꿀 수 있습니다. 치환에는 $1, \\n, \\t를 사용할 수 있습니다."),c));
+            .child(hint(self.l("Rules run in sequence. Drag a blank area to reorder. Replacements accept $1, \\n and \\t.",
+                "정규표현식을 순서대로 적용합니다. 빈 곳을 끌어 순서를 바꿀 수 있습니다. 치환에는 $1, \\n, \\t를 사용할 수 있습니다."),c));
         for (i, (pattern, replacement)) in f.rules.iter().enumerate() {
             let drag_title = self.l("Rule", "규칙");
-            rules =
-                rules.child(
-                    row()
-                        .id(("rule", i))
-                        .gap(px(10.))
-                        .pt(px(5.))
-                        .border_t_1()
-                        .border_color(c.border)
-                        .child(
-                            row()
-                                .id(("handle", i))
-                                .cursor_pointer()
-                                .text_color(c.muted)
-                                .gap_1()
-                                .child(icon("\u{e700}").text_size(px(13.)))
-                                .child(label(format!("{:02}", i + 1), c.muted))
-                                .on_drag(RuleDrag(i), move |_, _, _, cx| {
-                                    cx.new(|_| {
-                                        DragLabel::new(format!("{} {}", drag_title, i + 1), None)
-                                    })
-                                }),
-                        )
-                        .child(
-                            col()
-                                .min_w_0()
-                                .flex_1()
-                                .gap(px(5.))
-                                .child(line(
-                                    self.l("Regular expression", "정규식 표현"),
-                                    Input::new(pattern).font_family("Consolas"),
-                                ))
-                                .child(line(
-                                    self.l("└  Replace with", "└  치환하기"),
+            rules = rules.child(
+                row()
+                    .id(("rule", i))
+                    .gap(px(10.))
+                    .pt(px(5.))
+                    .border_t_1()
+                    .border_color(c.border)
+                    .on_drag(RuleDrag(i), move |_, _, _, cx| {
+                        cx.new(|_| DragLabel::new(format!("{} {}", drag_title, i + 1), None))
+                    })
+                    .child(label(format!("{:02}", i + 1), c.muted))
+                    .child(
+                        col()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(5.))
+                            .child(line(
+                                self.l("Regular expression", "정규식 표현"),
+                                rule_input(Input::new(pattern).font_family("Consolas")),
+                            ))
+                            .child(line(
+                                self.l("└  Replace with", "└  치환하기"),
+                                rule_input(
                                     Input::new(replacement)
                                         .font_family("Consolas")
                                         .text_color(c.replacement),
-                                )),
-                        )
-                        .child(small(("remove", i), "\u{e738}", c).bg(c.hover).on_click(
-                            cx.listener(move |s, _, _, cx| {
-                                if let Some(f) = s.form.as_mut()
-                                    && i < f.rules.len()
-                                {
-                                    f.rules.remove(i);
-                                    s.changed(cx);
-                                }
-                            }),
-                        ))
-                        .drag_over::<RuleDrag>(move |style, _, _, _| style.bg(c.tint))
-                        .on_drop(cx.listener(move |s, drag: &RuleDrag, _, cx| {
-                            if let Some(f) = s.form.as_mut()
-                                && drag.0 < f.rules.len()
-                                && i < f.rules.len()
-                                && drag.0 != i
-                            {
-                                let rule = f.rules.remove(drag.0);
-                                f.rules.insert(i, rule);
-                                s.changed(cx);
-                            }
-                        })),
-                );
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(small(("remove", i), "\u{e738}", c).bg(c.hover).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    if let Some(f) = s.form.as_mut()
+                                        && i < f.rules.len()
+                                    {
+                                        f.rules.remove(i);
+                                        s.changed(cx);
+                                    }
+                                }),
+                            )),
+                    )
+                    .drag_over::<RuleDrag>(move |style, _, _, _| style.bg(c.tint))
+                    .on_drop(cx.listener(move |s, drag: &RuleDrag, _, cx| {
+                        if let Some(f) = s.form.as_mut()
+                            && drag.0 < f.rules.len()
+                            && i < f.rules.len()
+                            && drag.0 != i
+                        {
+                            let rule = f.rules.remove(drag.0);
+                            f.rules.insert(i, rule);
+                            s.changed(cx);
+                        }
+                    })),
+            );
         }
         col().w_full().max_w(px(900.)).flex_shrink_0().gap(px(5.))
-            .child(title(self.l("Hotkey settings","단축키 설정")).ml(px(3.)).mb(px(2.)))
+            .child(title(self.l("Shortcut settings","단축키 설정")).ml(px(3.)).mb(px(2.)))
             .child(card(c)
                 .child(hint(self.l("Select text in any app, press this shortcut and paste the transformed text.",
                     "다른 프로그램에서 텍스트를 선택하고 단축키를 누르면 변환된 내용이 클립보드에 복사됩니다."),c).mb(px(5.)))
-                .child(line(self.l("Hotkey name","단축키 이름"),Input::new(&f.name)))
-                .child(line(self.l("Description","단축키 설명"),Input::new(&f.note)))
                 .child(line(self.l("Hotkey","단축키"),row().gap_1()
                     .child(button("record",c).track_focus(&self.recorder).flex_1().min_w_0().bg(c.bg)
                         .border_1().border_color(if failed {c.danger}else if self.recording {c.accent}else{c.border})
@@ -114,7 +116,6 @@ impl Editor {
                         })))
                     .when(!shortcut.is_empty(),|x|x.child(small("clear-key","\u{e711}",c)
                         .on_click(cx.listener(|s,_,w,cx|s.set_shortcut(0,0,w,cx)))))))
-                .when(failed,|x|x.child(label(self.l("Shortcut unavailable. Choose another combination.","등록할 수 없는 단축키입니다. 다른 조합을 선택하세요."),c.danger)))
                 .child(line(self.l("Group","그룹"),button("assign",c).justify_start().bg(c.bg).border_1().border_color(c.border)
                     .child(icon("\u{e8b7}")).child(flex().truncate().child(current_group.to_owned())).child(icon("\u{e70d}").text_size(px(11.)))
                     .on_click(cx.listener(|s,_,_,cx| {s.popup=Some(Popup::Move(ScrollHandle::new()));cx.notify();})))))
@@ -134,13 +135,12 @@ impl Editor {
                     "위쪽에 테스트할 텍스트를 입력하면 정규식 체인을 적용한 결과가 아래에 표시됩니다."),c))
                 .child(Input::new(&f.input).h(px(300.)))
                 .child(row().justify_center().h(px(28.)).child(icon("\u{e70d}")))
-                .when_some(f.error.as_ref(),|x,e|x.child(label(e.clone(),c.danger)))
                 .child(Input::new(&f.output).h(px(300.)).disabled(true))
                 .child(row().justify_end().child(button("copy",c).text_color(c.accent).child(icon("\u{e8c8}")).child(self.l("Copy output","결과 복사"))
                     .when(f.error.is_none()&&!self.dirty&&self.saving.is_none(),|x|x.on_click(cx.listener(|s,_,_,cx|{
                         if let Some(f)=&s.form{
                             cx.write_to_clipboard(ClipboardItem::new_string(f.result.clone()));
-                            s.message(s.l("Output copied.","결과를 복사했습니다."),false,cx);
+                            s.notify_user(s.l("Output copied.","결과를 복사했습니다."),ToastKind::Success,cx);
                         }
                     }))))))
     }
@@ -368,9 +368,9 @@ impl Editor {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             url.clone(),
                                         ));
-                                        s.message(
+                                        s.notify_user(
                                             s.l("URL copied.", "주소를 복사했습니다."),
-                                            false,
+                                            ToastKind::Success,
                                             cx,
                                         );
                                     }))

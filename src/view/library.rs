@@ -15,23 +15,87 @@ impl Editor {
         self.groups.iter().find(|g| g.id == *id)
     }
 
-    pub(super) fn group_editor(&mut self, group: Group, w: &mut Window, cx: &mut Cx) {
-        let name = field(&group.name, self.l("Group name", "그룹 이름"), false, w, cx);
+    pub(super) fn edit_metadata(&mut self, target: CardId, w: &mut Window, cx: &mut Cx) {
+        let (name, description) = match &target {
+            CardId::Group(id) => {
+                let Some(group) = self.groups.iter().find(|g| g.id == *id) else {
+                    return;
+                };
+                (&group.name, &group.description)
+            }
+            CardId::Profile(id) => {
+                let Some(form) = self.form.as_ref().filter(|f| f.id == *id) else {
+                    return;
+                };
+                (&form.regex_name, &form.description)
+            }
+        };
+        // These are drafts. Cancelling the dialog leaves the live form untouched.
+        let name = field(name, "", false, w, cx);
+        let description = field(description, self.l("Optional", "선택 사항"), false, w, cx);
         name.update(cx, |s, cx| s.focus(w, cx));
-        self.popup = Some(Popup::Group { id: group.id, name });
+        self.popup = Some(Popup::Metadata {
+            target,
+            name,
+            description,
+        });
         cx.notify();
     }
 
-    pub(crate) fn submit_group(&mut self, cx: &mut Cx) {
-        if let Some(Popup::Group { id, name }) = &self.popup {
-            let text = name.read(cx).value();
-            if text.trim().is_empty() {
-                return;
-            }
-            self.send(json!({"op":"group","group":id,"name":text.trim()}));
-            self.popup = None;
-            cx.notify();
+    pub(crate) fn submit_metadata(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(Popup::Metadata {
+            target,
+            name,
+            description,
+        }) = &self.popup
+        else {
+            return;
+        };
+        let name = name.read(cx).value().trim().to_string();
+        let description = description.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.notify_user(
+                self.l("Enter a name.", "이름을 입력하세요."),
+                ToastKind::Warning,
+                cx,
+            );
+            return;
         }
+        match target {
+            CardId::Group(id) => {
+                let folded = name.to_lowercase();
+                if self
+                    .groups
+                    .iter()
+                    .any(|g| g.id != *id && g.name.trim().to_lowercase() == folded)
+                {
+                    self.notify_user(
+                        self.l(
+                            "This group name is already in use.",
+                            "이미 사용 중인 그룹 이름입니다.",
+                        ),
+                        ToastKind::Warning,
+                        cx,
+                    );
+                    return;
+                }
+                self.send(json!({"op":"group","group":id,"name":name,"description":description}));
+            }
+            CardId::Profile(id) => {
+                if let Some(f) = self.form.as_mut().filter(|f| f.id == *id)
+                    && (f.regex_name != name || f.description != description)
+                {
+                    f.regex_name = name;
+                    f.description = description;
+                    self.seq += 1;
+                    self.dirty = true;
+                    self.flush(cx);
+                }
+            }
+        }
+        self.popup = None;
+        w.focus(&self.root);
+        cx.notify();
     }
 
     pub(super) fn remove_group(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
@@ -175,10 +239,10 @@ impl Editor {
     fn single_tile(&self, p: &Profile, c: Palette, cx: &mut Cx) -> Stateful<Div> {
         let id = p.id;
         let selected = self.selection.ids.contains(&id);
-        let name = if p.name.is_empty() {
+        let name = if p.regex_name.is_empty() {
             self.l("Untitled", "이름 없음").to_owned()
         } else {
-            p.name.clone()
+            p.regex_name.clone()
         };
         col()
             .id(("profile", id))
@@ -211,7 +275,11 @@ impl Editor {
                             .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(label(p.note.clone(), c.muted).text_size(px(12.)).truncate())
+            .justify_center()
+            .when(!p.description.trim().is_empty(), |x| {
+                let description = SharedString::from(p.description.clone());
+                x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+            })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 let m = e.modifiers();
@@ -253,10 +321,10 @@ impl Editor {
                 .iter()
                 .take(3)
                 .map(|p| {
-                    if p.name.is_empty() {
+                    if p.regex_name.is_empty() {
                         self.l("Untitled", "이름 없음")
                     } else {
-                        p.name.as_str()
+                        p.regex_name.as_str()
                     }
                 })
                 .collect::<Vec<_>>()
@@ -275,7 +343,7 @@ impl Editor {
             } else {
                 members
                     .get(i)
-                    .and_then(|p| p.name.chars().next())
+                    .and_then(|p| p.regex_name.chars().next())
                     .unwrap_or(' ')
                     .to_string()
             };
@@ -330,13 +398,17 @@ impl Editor {
                     )
                     .child(label(caption, c.muted).text_size(px(12.)).truncate()),
             )
+            .when(!g.description.trim().is_empty(), |x| {
+                let description = SharedString::from(g.description.clone());
+                x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+            })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 let m = e.modifiers();
-                if m.control || m.shift {
-                    s.choose(CardId::Group(open_id.clone()), m, w, cx);
-                } else {
+                if e.click_count() >= 2 && !m.control && !m.shift {
                     s.enter_group(Some(open_id.clone()), w, cx);
+                } else {
+                    s.choose(CardId::Group(open_id.clone()), m, w, cx);
                 }
             }))
             .on_mouse_down(
@@ -376,7 +448,7 @@ impl Editor {
             let drag = CardDrag::new(id.clone(), index, &selection);
             let count = drag.cards().len();
             let (card, name) = match item {
-                Tile::Single(p) => (self.single_tile(p, c, cx), &p.name),
+                Tile::Single(p) => (self.single_tile(p, c, cx), &p.regex_name),
                 Tile::Folder(g, members) => (self.folder_tile(g, &members, c, cx), &g.name),
             };
             let caption = if count == 1 {
@@ -450,7 +522,7 @@ impl Editor {
                     })
                     .child(cards),
             )
-            .child(scrollbar("grid-scrollbar", &self.grid_scroll))
+            .child(scrollbar("grid-scrollbar", &self.grid_scroll, true))
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
@@ -518,30 +590,60 @@ impl Editor {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match popup {
-            Popup::Group { name, .. } => overlay.child(
-                surface
-                    .child(title(self.l("Rename group", "그룹 이름 변경")))
-                    .child(Input::new(name))
-                    .child(
-                        row()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button("cancel", c)
-                                    .child(self.l("Cancel", "취소"))
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        s.popup = None;
-                                        w.focus(&s.root);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                action("save", c)
-                                    .child(self.l("Save", "저장"))
-                                    .on_click(cx.listener(|s, _, _, cx| s.submit_group(cx))),
-                            ),
-                    ),
-            ),
+            Popup::Metadata {
+                target,
+                name,
+                description,
+            } => {
+                let group = matches!(target, CardId::Group(_));
+                let caption = if group {
+                    self.l("Edit group", "그룹 편집")
+                } else {
+                    self.l("Edit regex", "정규식 편집")
+                };
+                let name_label = if group {
+                    self.l("Group name", "그룹 이름")
+                } else {
+                    self.l("Regex name", "정규식 이름")
+                };
+                overlay.child(
+                    surface
+                        .w(px(420.))
+                        .p(px(20.))
+                        .child(title(caption))
+                        .child(
+                            col()
+                                .gap_1()
+                                .child(label(name_label, c.ink))
+                                .child(Input::new(name)),
+                        )
+                        .child(
+                            col()
+                                .gap_1()
+                                .child(label(self.l("Description", "설명"), c.ink))
+                                .child(Input::new(description)),
+                        )
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    button("cancel", c)
+                                        .child(self.l("Cancel", "취소"))
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.popup = None;
+                                            w.focus(&s.root);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    action("save", c).child(self.l("Save", "저장")).on_click(
+                                        cx.listener(|s, _, w, cx| s.submit_metadata(w, cx)),
+                                    ),
+                                ),
+                        ),
+                )
+            }
             Popup::Move(scroll) => {
                 let mut list = col()
                     .id("choices")
@@ -571,12 +673,11 @@ impl Editor {
                 overlay.child(
                     surface
                         .child(title(self.l("Move to group", "그룹 이동")))
-                        .child(
-                            col()
-                                .relative()
-                                .child(list)
-                                .child(scrollbar("choices-scrollbar", scroll)),
-                        )
+                        .child(col().relative().child(list).child(scrollbar(
+                            "choices-scrollbar",
+                            scroll,
+                            false,
+                        )))
                         .child(
                             button("cancel", c)
                                 .child(self.l("Cancel", "취소"))
@@ -599,7 +700,7 @@ impl Editor {
                     + usize::from(can_edit)
                     + usize::from(can_move_out)
                     + usize::from(profiles_only)
-                    + usize::from(one_group.is_some());
+                    + 2 * usize::from(one_group.is_some());
                 let delete = if one_group.is_some() {
                     self.l("Delete group", "그룹 삭제")
                 } else if profiles_only {
@@ -629,7 +730,17 @@ impl Editor {
                             )
                         })
                         .when_some(one_group, |x, id| {
+                            let edit_id = id.clone();
                             x.child(
+                                button("edit-group", c)
+                                    .justify_start()
+                                    .child(icon("\u{e70f}"))
+                                    .child(self.l("Edit group", "그룹 편집"))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.edit_metadata(CardId::Group(edit_id.clone()), w, cx);
+                                    })),
+                            )
+                            .child(
                                 button("ungroup", c)
                                     .justify_start()
                                     .child(icon("\u{e8a7}"))

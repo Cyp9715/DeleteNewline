@@ -12,8 +12,10 @@ pub struct Rule {
 pub struct Profile {
     pub id: u64,
     pub group: Option<String>,
-    pub name: String,
-    pub note: String,
+    #[serde(rename = "name", alias = "regexName")]
+    pub regex_name: String,
+    #[serde(rename = "note", alias = "description")]
+    pub description: String,
     pub input: String,
     pub shortcut: String,
     pub failed: bool,
@@ -24,6 +26,8 @@ pub struct Profile {
 pub struct Group {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     pub slot: usize,
 }
 

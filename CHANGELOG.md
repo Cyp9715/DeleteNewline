@@ -2,6 +2,10 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Double-click a group or a regex to open it. Edit names and descriptions from the centered title bar and read descriptions on hover. Share group descriptions with MCP and the offline catalog.
+- Support mouse back and forward buttons. Drag rule rows by their blank space while retaining text selection inside inputs.
+- Align the scroll thumb with the right edge, lighten dark text fields and float notifications over the bottom of the window. Remove the version from the window title and save silently.
+
 - Show draggable scrollbars for overflowing profile lists, group lists, settings and editors. Keep two columns at minimum width.
 - Widen the native side and bottom resize targets with DPI scaling. Preserve window stacking when refreshing settings during a resize.
 - Open or restore the editor from the Start menu even when the saved login preference starts the app in the tray.

@@ -117,13 +117,13 @@ pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> 
             .collect()
     };
     let profiles=s.profiles.iter().map(|p|json!({
-        "id":p.id,"group":p.group_id,"name":p.hotkey_name,"note":p.hotkey_comment,
+        "id":p.id,"group":p.group_id,"name":p.regex_name,"note":p.description,
         "input":data::normalize(&p.input_text,1),"shortcut":p.hotkey.display(),
         "failed":failed(p.hotkey)||p.hotkey.assigned()&&!seen.insert(p.hotkey),
         "rules":p.rules().iter().map(|r|json!({"pattern":r.pattern,"replacement":r.replacement})).collect::<Vec<_>>()
     })).collect::<Vec<_>>();
     json!({"kind":"state","focus":focus,"profiles":profiles,
-        "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name,"slot":slots[&g.id]})).collect::<Vec<_>>(),
+        "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name,"description":g.description,"slot":slots[&g.id]})).collect::<Vec<_>>(),
         "settings":{"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
             "startup":s.startup,"notify":s.notification,"mcp":s.mcp,"port":s.port}})
 }
@@ -212,7 +212,11 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
     };
     match op {
         "group" => {
-            s.upsert_group(Some(guid(&a["group"])?), string(a, "name")?)?;
+            let description = a
+                .get("description")
+                .map(|_| string(a, "description"))
+                .transpose()?;
+            s.upsert_group(Some(guid(&a["group"])?), string(a, "name")?, description)?;
         }
         "ungroup" => s.dissolve(guid(&a["group"])?)?,
         "combine" => {
@@ -227,7 +231,7 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
         }
         "delete" => delete_selection(s, a)?,
         "new" => {
-            let mut p = Profile::new(s.l("New Hotkey", "새 단축키"));
+            let mut p = Profile::new(s.l("New regex", "새 정규식"));
             p.group_id = group()?;
             p.regex_chain.items.push(engine::Rule::default());
             edit.focus = Some(p.id);
@@ -242,8 +246,8 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
                     modifiers: number(a, "modifiers")?.try_into()?,
                 };
             } else {
-                p.hotkey_name = string(a, "name")?.into();
-                p.hotkey_comment = string(a, "note")?.into();
+                p.regex_name = string(a, "name")?.into();
+                p.description = string(a, "note")?.into();
                 p.set_sample(string(a, "input")?);
                 p.regex_chain.items = serde_json::from_value(a["rules"].clone())?;
             }
@@ -260,6 +264,67 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_round_trips_and_legacy_renames_preserve_group_descriptions() {
+        let id = Uuid::new_v4();
+        let mut s: Settings = serde_json::from_value(json!({
+            "RegexGroups":[{"Id":id, "Name":"Docs","GridIndex":0}],
+            "RegexCollection":[{"HotkeyName":"PDF","HotkeyComment":"예전 설명","GroupId":id}]
+        }))
+        .unwrap();
+        assert_eq!(s.groups[0].description, "");
+        assert_eq!(s.profiles[0].regex_name, "PDF");
+        assert_eq!(s.profiles[0].description, "예전 설명");
+        change(
+            &mut s,
+            "group",
+            &json!({"group":id,"name":"문서","description":"문장 정리"}),
+        )
+        .unwrap();
+        change(&mut s, "group", &json!({"group":id,"name":"문서 2"})).unwrap();
+        let saved = serde_json::to_value(&s).unwrap();
+        assert_eq!(saved["RegexCollection"][0]["HotkeyName"], "PDF");
+        assert_eq!(saved["RegexCollection"][0]["HotkeyComment"], "예전 설명");
+        assert_eq!(saved["RegexGroups"][0]["Description"], "문장 정리");
+        let mut s: Settings = serde_json::from_value(saved).unwrap();
+        let msg = state(&s, None, |_| false);
+        assert_eq!(msg["groups"][0]["description"], "문장 정리");
+        assert_eq!(msg["groups"][0]["slot"], 0);
+        assert_eq!(msg["profiles"][0]["group"], id.to_string());
+        change(
+            &mut s,
+            "group",
+            &json!({"group":id,"name":"문서 2","description":""}),
+        )
+        .unwrap();
+        assert_eq!(s.groups[0].description, "");
+    }
+
+    #[test]
+    fn duplicate_shortcut_names_its_owner_without_mutating_another_profile() {
+        let mut s = Settings {
+            language: "ko-KR".into(),
+            ..Default::default()
+        };
+        let mut p = s.starter();
+        p.regex_name = "기존 규칙".into();
+        s.put(None, p).unwrap();
+        let id = change(&mut s, "new", &json!({})).unwrap().focus.unwrap();
+        let before = state(&s, None, |_| false);
+        let error = change(
+            &mut s,
+            "shortcut",
+            &json!({"id":id,"key":112,"modifiers":2}),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            error.contains("기존 규칙") && error.contains("Alt + F1"),
+            "{error}"
+        );
+        assert_eq!(state(&s, None, |_| false), before);
+    }
     #[test]
     fn edit_preview_and_clipboard_share_the_rules() {
         let mut s = Settings::default();
@@ -282,7 +347,7 @@ mod tests {
     #[test]
     fn moving_selected_members_out_keeps_rules_hotkeys_and_other_members() {
         let mut s = Settings::default();
-        let g = s.upsert_group(None, "Docs").unwrap();
+        let g = s.upsert_group(None, "Docs", None).unwrap();
         let mut starter = s.starter();
         starter.group_id = Some(g);
         let first = starter.id;
@@ -318,9 +383,9 @@ mod tests {
     #[test]
     fn deleting_groups_and_profiles_preserves_the_other_groups_and_order() {
         let mut s = Settings::default();
-        let a = s.upsert_group(None, "A").unwrap();
-        let b = s.upsert_group(None, "B").unwrap();
-        let keep = s.upsert_group(None, "Keep").unwrap();
+        let a = s.upsert_group(None, "A", None).unwrap();
+        let b = s.upsert_group(None, "B", None).unwrap();
+        let keep = s.upsert_group(None, "Keep", None).unwrap();
         let ids = [None, Some(a), Some(keep), Some(b), None, Some(a)].map(|g| {
             change(&mut s, "new", &json!({"group":g}))
                 .unwrap()
@@ -347,7 +412,7 @@ mod tests {
     #[test]
     fn stale_or_incomplete_deletions_do_not_partially_apply() {
         let mut s = Settings::default();
-        let g = s.upsert_group(None, "Docs").unwrap();
+        let g = s.upsert_group(None, "Docs", None).unwrap();
         let first = change(&mut s, "new", &json!({"group":g}))
             .unwrap()
             .focus

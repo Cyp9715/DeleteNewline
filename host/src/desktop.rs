@@ -103,7 +103,7 @@ impl Host {
             "Startup is disabled in isolated mode."
         );
         if let Some(key) = strict {
-            self.window.reserve(key)?;
+            self.window.reserve(key, &next)?;
         }
         let changed = (|| -> Result<()> {
             if startup {
@@ -279,7 +279,7 @@ impl Host {
                 };
                 self.window.balloon(
                     title,
-                    &format!("{}  ·  {}", p.hotkey_name, p.hotkey.display()),
+                    &format!("{}  ·  {}", p.regex_name, p.hotkey.display()),
                 );
             }
             _ => {}

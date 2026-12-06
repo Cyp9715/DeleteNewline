@@ -20,8 +20,8 @@ type Cx<'a> = Context<'a, Editor>;
 
 struct Form {
     id: u64,
-    name: Field,
-    note: Field,
+    regex_name: String,
+    description: String,
     input: Field,
     output: Field,
     rules: Vec<(Field, Field)>,
@@ -36,8 +36,27 @@ enum Page {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ToastKind {
+    Success,
+    Warning,
+    Error,
+    Preview,
+    Recovery,
+}
+
+enum Visit {
+    Group(String, Pixels),
+    Profile(u64, Pixels),
+    Settings(Pixels),
+}
+
 enum Popup {
-    Group { id: String, name: Field },
+    Metadata {
+        target: CardId,
+        name: Field,
+        description: Field,
+    },
     Move(ScrollHandle),
     Context(Point<Pixels>),
 }
@@ -64,8 +83,10 @@ struct Editor {
     dirty: bool,
     closing: bool,
     debounce: Option<Task<()>>,
-    notice: Option<(String, bool)>,
-    clear_notice: Option<Task<()>>,
+    toast: Option<(String, ToastKind)>,
+    clear_toast: Option<Task<()>>,
+    forward: Vec<Visit>,
+    root_offset: Pixels,
     // Used when the user changes profiles. The new editor always starts at its top.
     scroll: ScrollHandle,
 }
@@ -186,8 +207,10 @@ impl Editor {
             dirty: false,
             closing: false,
             debounce: None,
-            notice: None,
-            clear_notice: None,
+            toast: None,
+            clear_toast: None,
+            forward: Vec::new(),
+            root_offset: px(0.),
             scroll: ScrollHandle::new(),
         }
     }
@@ -212,18 +235,37 @@ impl Editor {
         theme.font_size = px(14.);
         theme.radius = px(6.);
         let dark = theme.mode.is_dark();
+        // WinUI text controls sit one tone above their card, including
+        // read-only output and the disabled MCP port.
+        theme.background = rgb(if dark { 0x303030 } else { 0xf7f9fc }).into();
+        theme.muted = rgb(if dark { 0x2b2b2b } else { 0xeff3f8 }).into();
+        theme.input = rgb(if dark { 0x484848 } else { 0xd7dee7 }).into();
+        theme.ring = rgb(if dark { 0x60cdff } else { 0x0067c0 }).into();
         theme.scrollbar_thumb = rgb(if dark { 0x858585 } else { 0x808080 }).into();
         theme.scrollbar_thumb_hover = rgb(if dark { 0xb4b4b4 } else { 0x575757 }).into();
     }
 
-    fn message(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Cx) {
-        self.notice = Some((text.into(), is_error));
-        self.clear_notice = None;
-        if !is_error {
-            self.clear_notice = Some(cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_secs(3)).await;
+    fn dismiss_toast(&mut self, cx: &mut Cx) {
+        self.clear_toast = None;
+        self.toast = None;
+        cx.notify();
+    }
+
+    fn notify_user(&mut self, text: impl Into<String>, kind: ToastKind, cx: &mut Cx) {
+        self.toast = Some((text.into(), kind));
+        // Dropping the previous task cancels its timer. A replaced toast
+        // must never be dismissed by the previous toast's timeout.
+        self.clear_toast = None;
+        if kind != ToastKind::Recovery {
+            let millis = if kind == ToastKind::Success {
+                3500
+            } else {
+                5000
+            };
+            self.clear_toast = Some(cx.spawn(async move |this, cx| {
+                Timer::after(Duration::from_millis(millis)).await;
                 let _ = this.update(cx, |s, cx| {
-                    s.notice = None;
+                    s.toast = None;
                     cx.notify();
                 });
             }));
@@ -258,6 +300,7 @@ impl Editor {
                     .is_some_and(|id| !self.groups.iter().any(|g| g.id == *id))
                 {
                     self.current_group = None;
+                    self.forward.clear();
                     self.selection = Selection::default();
                     self.grid_scroll.set_offset(point(px(0.), px(0.)));
                 }
@@ -281,6 +324,7 @@ impl Editor {
                     self.popup = None;
                 }
                 if let Some(id) = focus {
+                    self.forward.clear();
                     self.page = Page::Grid;
                     self.selection.single(id);
                     self.grid_scroll.scroll_to_bottom();
@@ -288,7 +332,7 @@ impl Editor {
                     && !self.profiles.iter().any(|p| Some(p.id) == current)
                 {
                     if (self.dirty || self.saving.is_some()) && current.is_some() {
-                        self.message(self.l("This profile changed externally. Copy your edits or reload.", "다른 곳에서 변경한 프로필입니다. 편집 내용을 복사하거나 새로 고치세요."),true,cx);
+                        self.notify_user(self.l("This profile changed externally. Copy your edits or reload.", "다른 곳에서 변경한 프로필입니다. 편집 내용을 복사하거나 새로 고치세요."),ToastKind::Recovery,cx);
                     } else if let Some(p) = self
                         .profiles
                         .get(old_index.min(self.profiles.len().saturating_sub(1)))
@@ -325,21 +369,38 @@ impl Editor {
                 if let Some(form) = &mut self.form
                     && form.id == id
                 {
-                    form.error = error;
+                    let changed = form.error != error;
+                    form.error.clone_from(&error);
                     form.result = output.unwrap_or_default();
                     let display = form.result.replace("\r\n", "\n").replace('\r', "\n");
                     form.output.update(cx, |s, cx| s.set_value(display, w, cx));
+                    if changed && self.page == Page::Detail {
+                        if let Some(message) = error {
+                            self.notify_user(message, ToastKind::Preview, cx);
+                        } else if matches!(self.toast, Some((_, ToastKind::Preview))) {
+                            self.dismiss_toast(cx);
+                        }
+                    }
                 }
             }
-            Response::Info { message } => self.message(message, false, cx),
+            Response::Info { message } => self.notify_user(message, ToastKind::Success, cx),
             Response::Error { message, seq } => {
-                if seq.is_some() && seq == self.saving.map(|(_, n)| n) {
+                let save_error = seq.is_some() && seq == self.saving.map(|(_, n)| n);
+                if save_error {
                     self.saving = None;
                     self.dirty = true;
                     self.closing = false;
                     self.after_save = None;
                 }
-                self.message(message, true, cx);
+                self.notify_user(
+                    message,
+                    if save_error {
+                        ToastKind::Recovery
+                    } else {
+                        ToastKind::Error
+                    },
+                    cx,
+                );
             }
             Response::Shutdown => self.close(cx),
             Response::Closed => {
@@ -366,24 +427,90 @@ impl Editor {
         };
         self.form = Some(Form {
             id,
-            name: editable(&p.name, false, w, cx),
-            note: editable(&p.note, false, w, cx),
+            regex_name: p.regex_name.clone(),
+            description: p.description.clone(),
             input: editable(&p.input, true, w, cx),
             output: field("", "", true, w, cx),
             rules: p.rules.iter().map(|r| rule_fields(r, w, cx)).collect(),
             result: String::new(),
             error: None,
         });
+        if p.failed {
+            self.notify_user(
+                self.l(
+                    "Shortcut unavailable. Choose a different combination.",
+                    "등록할 수 없는 단축키입니다. 다른 조합을 선택하세요.",
+                ),
+                ToastKind::Warning,
+                cx,
+            );
+        }
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.seq += 1;
         self.send(json!({"op":"preview","id":id,"seq":self.seq}));
         cx.notify();
     }
 
+    fn back(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.popup.take().is_some() {
+            w.focus(&self.root);
+            cx.notify();
+        } else if self.page != Page::Grid {
+            self.navigate(Page::Grid, w, cx);
+        } else if self.current_group.is_some() {
+            self.enter_group(None, w, cx);
+        }
+    }
+
+    // The tree is at most two levels deep (group, then profile or settings).
+    // Keep just the destination IDs and offsets, never inactive editor views.
+    fn go_forward(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.popup.is_some() || self.page != Page::Grid || self.saving.is_some() {
+            return;
+        }
+        let Some(visit) = self.forward.pop() else {
+            return;
+        };
+        match visit {
+            Visit::Group(id, y) if self.groups.iter().any(|g| g.id == id) => {
+                let remaining = std::mem::take(&mut self.forward);
+                self.enter_group(Some(id), w, cx);
+                self.forward = remaining;
+                self.grid_scroll.set_offset(point(px(0.), y));
+            }
+            Visit::Profile(id, y)
+                if self
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == id && p.group == self.current_group) =>
+            {
+                self.open(id, w, cx);
+                self.scroll.set_offset(point(px(0.), y));
+            }
+            Visit::Settings(y) => {
+                self.navigate(Page::Settings, w, cx);
+                self.scroll.set_offset(point(px(0.), y));
+            }
+            _ => self.forward.clear(),
+        }
+    }
+
     fn enter_group(&mut self, group: Option<String>, w: &mut Window, cx: &mut Cx) {
+        if group.is_some() {
+            self.root_offset = self.grid_scroll.offset().y;
+            self.forward.clear();
+        } else if let Some(id) = self.current_group.take() {
+            self.forward
+                .push(Visit::Group(id, self.grid_scroll.offset().y));
+        }
+        let offset = if group.is_some() {
+            px(0.)
+        } else {
+            self.root_offset
+        };
         self.current_group = group;
         self.selection = Selection::default();
-        self.grid_scroll.set_offset(point(px(0.), px(0.)));
+        self.grid_scroll.set_offset(point(px(0.), offset));
         self.navigate(Page::Grid, w, cx);
     }
 
@@ -414,6 +541,19 @@ impl Editor {
         if self.page == Page::Detail && page != Page::Detail && self.saving.is_some() {
             self.after_save = Some(page);
             return;
+        }
+        if page != Page::Grid {
+            self.forward.clear();
+        } else if self.page == Page::Detail {
+            if let Some(f) = &self.form {
+                self.forward
+                    .push(Visit::Profile(f.id, self.scroll.offset().y));
+            }
+            if matches!(self.toast, Some((_, ToastKind::Preview))) {
+                self.dismiss_toast(cx);
+            }
+        } else if self.page == Page::Settings {
+            self.forward.push(Visit::Settings(self.scroll.offset().y));
         }
         self.page = page;
         if page != Page::Detail && self.saving.is_none() {
@@ -447,8 +587,8 @@ impl Editor {
         };
         let id = f.id;
         let value = |field: &Field| field.read(cx).value().to_string();
-        let name = value(&f.name);
-        let note = value(&f.note);
+        let regex_name = f.regex_name.clone();
+        let description = f.description.clone();
         let input = value(&f.input);
         let rules: Vec<_> = f
             .rules
@@ -458,10 +598,10 @@ impl Editor {
                 replacement: value(b),
             })
             .collect();
-        self.send(json!({"op":"edit", "id":id, "name":name, "note":note, "input":input, "rules":rules, "seq":self.seq}));
+        self.send(json!({"op":"edit", "id":id, "name":regex_name, "note":description, "input":input, "rules":rules, "seq":self.seq}));
         if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
-            p.name = name;
-            p.note = note;
+            p.regex_name = regex_name;
+            p.description = description;
             p.input = input;
             p.rules = rules;
         }
@@ -515,7 +655,7 @@ impl Editor {
                 w.focus(&self.root);
                 cx.notify();
             } else if key == "enter" {
-                self.submit_group(cx);
+                self.submit_metadata(w, cx);
             } else {
                 return;
             }
@@ -531,15 +671,22 @@ impl Editor {
                 if mods != 0 {
                     self.set_shortcut(vk, mods, w, cx);
                 } else {
-                    self.message(
+                    self.notify_user(
                         self.l(
                             "Include Ctrl, Alt, Shift or Win.",
                             "Ctrl, Alt, Shift, Win 중 하나를 함께 누르세요.",
                         ),
-                        false,
+                        ToastKind::Warning,
                         cx,
                     );
                 }
+            }
+        } else if m.alt && !m.control && !m.shift && !m.platform && matches!(key, "left" | "right")
+        {
+            if key == "left" {
+                self.back(w, cx);
+            } else {
+                self.go_forward(w, cx);
             }
         } else if key == "escape" {
             if self.page == Page::Grid {
@@ -551,7 +698,7 @@ impl Editor {
             } else {
                 self.navigate(Page::Grid, w, cx);
             }
-            self.notice = None;
+            self.dismiss_toast(cx);
             cx.notify();
         } else if key == "delete"
             && self.root.is_focused(w)
@@ -618,12 +765,12 @@ impl Editor {
                     self.setting("McpPort", json!(port));
                 }
             }
-            _ => self.message(
+            _ => self.notify_user(
                 self.l(
                     "Enter a port between 1 and 65535.",
                     "1부터 65535 사이의 포트를 입력하세요.",
                 ),
-                true,
+                ToastKind::Error,
                 cx,
             ),
         }
@@ -705,7 +852,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1060.), px(734.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Delete Newline 4.0".into()),
+                title: Some("Delete Newline".into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

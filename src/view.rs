@@ -1,14 +1,11 @@
 use super::*;
 use gpui::prelude::FluentBuilder;
-use gpui_component::{
-    ActiveTheme,
-    input::Input,
-    scroll::{Scrollbar, ScrollbarShow},
-    tooltip::Tooltip,
-};
+use gpui_component::{ActiveTheme, input::Input, tooltip::Tooltip};
 
 mod forms;
 mod library;
+mod scrollbar;
+use scrollbar::scrollbar;
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -53,21 +50,6 @@ fn row() -> Div {
 }
 fn col() -> Div {
     div().flex().flex_col()
-}
-// The component paints an 8 px thumb centered in a 16 px track. Place the
-// track over the existing gutter so the thumb ends 6 px from the resize edge.
-fn scrollbar(id: &'static str, handle: &ScrollHandle) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .right(px(2.))
-        .w(px(16.))
-        .h_full()
-        .child(
-            Scrollbar::vertical(handle)
-                .id(id)
-                .scrollbar_show(ScrollbarShow::Always),
-        )
 }
 fn flex() -> Div {
     div().flex_1().min_w_0()
@@ -186,78 +168,156 @@ impl Render for DragLabel {
 
 impl Editor {
     fn header(&self, c: Palette, cx: &mut Cx) -> Div {
-        let heading: String = match self.page {
+        let target = match self.page {
             Page::Grid => self
                 .active_group()
-                .map(|g| g.name.clone())
-                .unwrap_or_default(),
+                .map(|g| (CardId::Group(g.id.clone()), g.name.clone())),
             Page::Detail => self
                 .form
                 .as_ref()
-                .map(|f| f.name.read(cx).value().to_string())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| self.l("Edit shortcut", "단축키 편집").to_owned()),
-            Page::Settings => self.l("Settings", "설정").into(),
+                .map(|f| (CardId::Profile(f.id), f.regex_name.clone())),
+            Page::Settings => None,
         };
-        let saving = self.dirty || self.saving.is_some();
-        // Equal side columns center the group name in the window even though
-        // the back and group actions have different widths.
-        let group_actions = || row().w(px(144.)).flex_shrink_0().gap(px(10.));
-        row()
-            .flex_shrink_0()
-            .gap(px(10.))
-            .px(px(22.))
-            .h(px(64.))
-            .when(
-                self.page == Page::Grid && self.current_group.is_some(),
-                |x| x.child(group_actions().child(self.group_back_button(c, cx))),
-            )
-            .when(self.page != Page::Grid, |x| {
-                x.child(
-                    small("back", "\u{e72b}", c)
-                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Page::Grid, w, cx))),
-                )
-            })
-            .child(
-                flex()
+        let bar = row().flex_shrink_0().gap(px(10.)).px(px(22.)).h(px(64.));
+        let back = small("back", "\u{e72b}", c).on_click(cx.listener(|s, _, w, cx| s.back(w, cx)));
+        let Some((target, name)) = target else {
+            return bar.child(back).child(
+                div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(self.page == Page::Grid, |x| {
-                        x.text_center().line_clamp(1).text_ellipsis()
-                    })
-                    .when(self.page != Page::Grid, |x| x.truncate())
                     .text_size(px(25.))
-                    .child(heading),
-            )
-            .when(self.page == Page::Grid, |x| {
-                x.when_some(self.active_group().cloned(), |x, g| {
-                    let id = g.id.clone();
+                    .child(self.l("Settings", "설정")),
+            );
+        };
+        let side = || row().w(px(144.)).flex_shrink_0().gap(px(10.));
+        let heading = if name.is_empty() {
+            self.l("Untitled", "이름 없음").to_owned()
+        } else {
+            name
+        };
+        let group = self.page == Page::Grid;
+        let tip = if group {
+            self.l("Edit group", "그룹 편집")
+        } else {
+            self.l("Edit regex", "정규식 편집")
+        };
+        let ungroup = if let CardId::Group(id) = &target {
+            Some(id.clone())
+        } else {
+            None
+        };
+        bar.child(
+            side()
+                .when(group, |x| x.child(self.group_back_button(c, cx)))
+                .when(!group, |x| x.child(back)),
+        )
+        .child(
+            flex()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_center()
+                .line_clamp(1)
+                .text_ellipsis()
+                .text_size(px(25.))
+                .child(heading),
+        )
+        .child(
+            side()
+                .justify_end()
+                .child(
+                    small("edit-name", "\u{e70f}", c)
+                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.edit_metadata(target.clone(), w, cx)),
+                        ),
+                )
+                .when_some(ungroup, |x, id| {
                     x.child(
-                        group_actions()
-                            .justify_end()
-                            .child(small("rename-group", "\u{e70f}", c).on_click(
-                                cx.listener(move |s, _, w, cx| s.group_editor(g.clone(), w, cx)),
-                            ))
-                            .child(
-                                button("dissolve-group", c)
-                                    .child(self.l("Ungroup", "그룹 해제"))
-                                    .on_click(
-                                        cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx)),
-                                    ),
-                            ),
+                        button("dissolve-group", c)
+                            .child(self.l("Ungroup", "그룹 해제"))
+                            .on_click(cx.listener(move |s, _, w, cx| s.remove_group(&id, w, cx))),
                     )
-                })
-            })
-            .when(self.page == Page::Detail, |x| {
-                x.when(!saving, |x| x.child(icon("\u{e73e}").text_color(c.good)))
-                    .child(label(
-                        if saving {
-                            self.l("Saving…", "저장 중…")
-                        } else {
-                            self.l("Saved", "저장됨")
-                        },
-                        c.muted,
-                    ))
-            })
+                }),
+        )
+    }
+
+    fn toast_view(&self, text: &str, kind: ToastKind, c: Palette, cx: &mut Cx) -> Div {
+        let (glyph, color) = match kind {
+            ToastKind::Success => ("\u{e73e}", c.good),
+            ToastKind::Warning => (
+                "\u{e7ba}",
+                if cx.theme().mode.is_dark() {
+                    rgb(0xffc76a)
+                } else {
+                    rgb(0x915300)
+                }
+                .into(),
+            ),
+            ToastKind::Error | ToastKind::Recovery | ToastKind::Preview => ("\u{ea39}", c.danger),
+        };
+        // Only the toast intercepts input. The surrounding row is an overlay
+        // with no bearing on layout, keyboard focus or the page's scroll range.
+        row()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(25.))
+            .justify_center()
+            .child(
+                row()
+                    .id("toast")
+                    .occlude()
+                    .max_w(px(510.))
+                    .min_w(px(230.))
+                    .gap(px(10.))
+                    .pl(px(15.))
+                    .pr(px(7.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if cx.theme().mode.is_dark() {
+                        rgb(0x515151)
+                    } else {
+                        rgb(0xd7dee7)
+                    })
+                    .bg(if cx.theme().mode.is_dark() {
+                        rgb(0x343434)
+                    } else {
+                        rgb(0xffffff)
+                    })
+                    .shadow_lg()
+                    .child(
+                        icon(glyph)
+                            .text_color(color)
+                            .text_size(px(17.))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        label(text.to_owned(), c.ink)
+                            .min_w_0()
+                            .flex_grow()
+                            .whitespace_normal()
+                            .line_clamp(5)
+                            .text_ellipsis(),
+                    )
+                    .when(kind == ToastKind::Recovery, |x| {
+                        x.child(
+                            button("reload", c)
+                                .text_color(c.accent)
+                                .child(self.l("Reload", "새로 고침"))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.dismiss_toast(cx);
+                                    s.form = None;
+                                    s.dirty = false;
+                                    s.navigate(Page::Grid, w, cx);
+                                    s.send(json!({"op":"reload"}));
+                                })),
+                        )
+                    })
+                    .child(
+                        small("dismiss", "\u{e711}", c)
+                            .text_color(c.muted)
+                            .on_click(cx.listener(|s, _, _, cx| s.dismiss_toast(cx))),
+                    ),
+            )
     }
 }
 
@@ -268,39 +328,6 @@ impl Render for Editor {
             self.page != Page::Grid || self.current_group.is_some(),
             |x| x.child(self.header(c, cx)),
         );
-        if let Some((text, error)) = &self.notice {
-            body = body.child(
-                row()
-                    .mx(px(20.))
-                    .mb(px(10.))
-                    .px(px(12.))
-                    .py_1()
-                    .flex_shrink_0()
-                    .bg(c.panel)
-                    .rounded(px(5.))
-                    .gap(px(8.))
-                    .child(label(text.clone(), if *error { c.danger } else { c.good }).flex_1())
-                    .when(*error, |x| {
-                        x.child(
-                            button("reload", c)
-                                .child(self.l("Reload", "새로 고침"))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.notice = None;
-                                    s.form = None;
-                                    s.dirty = false;
-                                    s.navigate(Page::Grid, w, cx);
-                                    s.send(json!({"op":"reload"}));
-                                })),
-                        )
-                    })
-                    .child(
-                        small("dismiss", "\u{e711}", c).on_click(cx.listener(|s, _, _, cx| {
-                            s.notice = None;
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
         if self.page == Page::Grid {
             body = body.child(self.grid(c, cx));
         } else {
@@ -324,7 +351,7 @@ impl Render for Editor {
                     .flex_1()
                     .min_h_0()
                     .child(content)
-                    .child(scrollbar("content-scrollbar", &self.scroll)),
+                    .child(scrollbar("content-scrollbar", &self.scroll, true)),
             );
         }
         row()
@@ -337,9 +364,23 @@ impl Render for Editor {
             .text_color(c.ink)
             .track_focus(&self.root)
             .capture_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                if let MouseButton::Navigate(direction) = e.button {
+                    if !cx.has_active_drag() {
+                        match direction {
+                            NavigationDirection::Back => s.back(w, cx),
+                            NavigationDirection::Forward => s.go_forward(w, cx),
+                        }
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .child(body)
             .when_some(self.popup.as_ref(), |x, p| {
                 x.child(self.popup_view(p, w, c, cx))
+            })
+            .when_some(self.toast.as_ref(), |x, (text, kind)| {
+                x.child(self.toast_view(text, *kind, c, cx))
             })
     }
 }

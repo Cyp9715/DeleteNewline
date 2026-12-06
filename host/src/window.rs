@@ -300,10 +300,15 @@ impl Window {
             false
         }
     }
-    pub fn reserve(&mut self, key: Key) -> Result<()> {
+    pub fn reserve(&mut self, key: Key, settings: &Settings) -> Result<()> {
         ensure!(
             self.register(key),
-            "Shortcut unavailable · 사용할 수 없는 단축키입니다."
+            "{} · {}",
+            key.display(),
+            settings.l(
+                "Shortcut unavailable. Choose a different combination.",
+                "등록할 수 없는 단축키입니다. 다른 조합을 선택하세요."
+            )
         );
         Ok(())
     }

@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(
             s.profiles
                 .iter()
-                .map(|p| p.hotkey_name.as_str())
+                .map(|p| p.regex_name.as_str())
                 .collect::<Vec<_>>(),
             ["a", "b", "c", "d", "e"]
         );
@@ -167,7 +167,7 @@ mod tests {
     fn moving_groups_preserves_members_indices_and_persists_empty_groups() {
         let mut s = catalog();
         let full = s.combine(&[0, 3]).unwrap();
-        let empty = s.upsert_group(None, "Other").unwrap();
+        let empty = s.upsert_group(None, "Other", None).unwrap();
         let unchanged = s.profiles.clone();
         let anchor = s.profiles[1].id;
         editor::change(
@@ -194,8 +194,8 @@ mod tests {
         assert_eq!(again.grid()[..2], [Group(empty), Group(full)]);
         assert_eq!(again.profiles[0].group_id, Some(full));
         assert_eq!(again.profiles[3].group_id, Some(full));
-        assert_eq!(again.profiles[0].hotkey_name, "a");
-        assert_eq!(again.profiles[3].hotkey_name, "d");
+        assert_eq!(again.profiles[0].regex_name, "a");
+        assert_eq!(again.profiles[3].regex_name, "d");
     }
 
     #[test]
@@ -236,9 +236,9 @@ mod tests {
     #[test]
     fn old_or_conflicting_group_positions_never_lose_cards() {
         let mut s = catalog();
-        let a = s.upsert_group(None, "A").unwrap();
-        let b = s.upsert_group(None, "B").unwrap();
-        let c = s.upsert_group(None, "C").unwrap();
+        let a = s.upsert_group(None, "A", None).unwrap();
+        let b = s.upsert_group(None, "B", None).unwrap();
+        let c = s.upsert_group(None, "C", None).unwrap();
         Arc::make_mut(&mut s.profiles[1]).group_id = Some(a);
         assert_eq!(s.grid()[1], Group(a));
         let all: HashSet<_> = s.grid().into_iter().collect();

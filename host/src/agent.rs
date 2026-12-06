@@ -40,11 +40,11 @@ fn list(s: &Settings) -> Value {
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            json!({"profileIndex":i,"profileName":p.hotkey_name,"groupId":p.group_id,
-        "groupName":s.name(p.group_id),"comment":p.hotkey_comment,"ruleCount":p.rules().len()})
+            json!({"profileIndex":i,"profileName":p.regex_name,"groupId":p.group_id,
+        "groupName":s.name(p.group_id),"comment":p.description,"ruleCount":p.rules().len()})
         })
         .collect::<Vec<_>>();
-    json!({"profiles":profiles,"groups":s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name})).collect::<Vec<_>>()})
+    json!({"profiles":profiles,"groups":s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name,"description":g.description})).collect::<Vec<_>>()})
 }
 fn group_list(s: &Settings) -> Vec<Value> {
     let mut members = std::collections::HashMap::<Uuid, Vec<usize>>::new();
@@ -53,7 +53,7 @@ fn group_list(s: &Settings) -> Vec<Value> {
             members.entry(g).or_default().push(i);
         }
     }
-    s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name,"profileIndices":members.remove(&g.id).unwrap_or_default()})).collect()
+    s.groups.iter().map(|g|json!({"groupId":g.id,"name":g.name,"description":g.description,"profileIndices":members.remove(&g.id).unwrap_or_default()})).collect()
 }
 fn resolve(s: &Settings, a: &Value) -> Result<usize> {
     ensure!(
@@ -90,7 +90,7 @@ fn resolve(s: &Settings, a: &Value) -> Result<usize> {
         .profiles
         .iter()
         .enumerate()
-        .filter(|(_, p)| matches(p) && same(&p.hotkey_name, name));
+        .filter(|(_, p)| matches(p) && same(&p.regex_name, name));
     let index = hits.next().context("Profile not found.")?.0;
     ensure!(
         hits.next().is_none(),
@@ -108,7 +108,7 @@ fn apply(s: &Settings, a: &Value) -> Result<Value> {
     let p = &s.profiles[i];
     let output = engine::transform(input.to_owned(), p.rules())?;
     Ok(
-        json!({"profileIndex":i,"profileName":p.hotkey_name,"groupId":p.group_id,"groupName":s.name(p.group_id),"changed":input!=output,"output":output}),
+        json!({"profileIndex":i,"profileName":p.regex_name,"groupId":p.group_id,"groupName":s.name(p.group_id),"changed":input!=output,"output":output}),
     )
 }
 fn rules(v: &Value) -> Result<Vec<Rule>> {
@@ -189,8 +189,12 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
         "upsert_regex_group" => {
             let id = a.get("groupId").map(guid).transpose()?;
             let name = string(a, "name")?.trim();
-            let id = s.upsert_group(id, name)?;
-            json!({"saved":true,"groupId":id,"name":name})
+            let description = a
+                .get("description")
+                .map(|_| string(a, "description"))
+                .transpose()?;
+            let id = s.upsert_group(id, name, description)?;
+            json!({"saved":true,"groupId":id,"name":name,"description":s.groups[s.group(id)?].description})
         }
         "delete_regex_group" => {
             let id = guid(&a["groupId"])?;
@@ -222,10 +226,10 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
                 Profile::new(string(a, "name")?)
             };
             if a.get("name").is_some() {
-                p.hotkey_name = string(a, "name")?.into();
+                p.regex_name = string(a, "name")?.into();
             }
             if a.get("comment").is_some() {
-                p.hotkey_comment = string(a, "comment")?.into();
+                p.description = string(a, "comment")?.into();
             }
             if let Some(v) = a.get("inputText").or_else(|| a.get("input")) {
                 p.input_text = v.as_str().context("Expected a test input string.")?.into();

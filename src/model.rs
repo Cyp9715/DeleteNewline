@@ -340,6 +340,7 @@ mod tests {
     fn range_selection_uses_display_order_and_counts_collapsed_groups_once() {
         let groups = ["a", "empty", "b"].map(|id| Group {
             id: id.into(),
+            description: String::new(),
             name: id.into(),
             slot: match id {
                 "a" => 3,
@@ -503,11 +504,13 @@ mod tests {
         let groups = [
             Group {
                 id: "first".into(),
+                description: String::new(),
                 name: "A".into(),
                 slot: 3,
             },
             Group {
                 id: "empty".into(),
+                description: String::new(),
                 name: "B".into(),
                 slot: 1,
             },
@@ -550,11 +553,13 @@ mod tests {
         let groups = [
             Group {
                 id: "a".into(),
+                description: String::new(),
                 name: "그룹 1".into(),
                 slot: 0,
             },
             Group {
                 id: "b".into(),
+                description: String::new(),
                 name: "Empty".into(),
                 slot: 2,
             },
