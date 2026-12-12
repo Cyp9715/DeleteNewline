@@ -818,11 +818,14 @@ impl Editor {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let context = matches!(popup, Popup::Context(_));
+        // GPUI excludes the underlying hitbox from mouse capture for each
+        // occluding layer. Back should close the popup over either surface.
         let overlay = row()
             .id("overlay")
             .absolute()
             .inset_0()
             .occlude()
+            .capture_any_mouse_down(cx.listener(Self::mouse_navigation))
             .justify_center()
             .when(!context, |x| x.bg(black().opacity(0.38)))
             .on_mouse_down(
@@ -835,6 +838,7 @@ impl Editor {
             .gap(px(14.))
             .shadow_lg()
             .occlude()
+            .capture_any_mouse_down(cx.listener(Self::mouse_navigation))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match popup {
             Popup::Confirm {

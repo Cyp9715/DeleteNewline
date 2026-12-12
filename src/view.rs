@@ -408,6 +408,20 @@ impl Render for Toast {
     }
 }
 
+impl Editor {
+    fn mouse_navigation(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Cx) {
+        if let MouseButton::Navigate(direction) = e.button {
+            if !cx.has_active_drag() {
+                match direction {
+                    NavigationDirection::Back => self.back(w, cx),
+                    NavigationDirection::Forward => self.go_forward(w, cx),
+                }
+            }
+            cx.stop_propagation();
+        }
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let c = Palette::new(cx);
@@ -454,17 +468,7 @@ impl Render for Editor {
             .text_color(c.ink)
             .track_focus(&self.root)
             .capture_key_down(cx.listener(Self::key))
-            .capture_any_mouse_down(cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                if let MouseButton::Navigate(direction) = e.button {
-                    if !cx.has_active_drag() {
-                        match direction {
-                            NavigationDirection::Back => s.back(w, cx),
-                            NavigationDirection::Forward => s.go_forward(w, cx),
-                        }
-                    }
-                    cx.stop_propagation();
-                }
-            }))
+            .capture_any_mouse_down(cx.listener(Self::mouse_navigation))
             .child(body)
             .when_some(self.popup.as_ref(), |x, p| {
                 x.child(self.popup_view(p, w, c, cx))
