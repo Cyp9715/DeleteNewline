@@ -3,7 +3,6 @@
 use crate::{
     data::{Profile, Settings, detect, same},
     engine::{self, Rule},
-    keys::Key,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -250,9 +249,13 @@ fn profiles(s: &Settings, a: &Value) -> Result<Value> {
 pub fn read(s: &Settings, name: &str, a: &Value) -> Result<Value> {
     check_revision(s, a)?;
     match name {
-        "get_app_settings" => Ok(s.settings_dto()),
+        "get_app_settings" => {
+            let mut settings = s.settings_dto();
+            settings["revision"] = json!(s.revision);
+            Ok(settings)
+        }
         "get_regex_groups" => Ok(
-            json!({"revision":s.revision,"groups":group_list(s, |_| true),"ungrouped":s.profiles.iter().enumerate().filter_map(|(i,p)|p.group_id.is_none().then_some(i)).collect::<Vec<_>>()}),
+            json!({"revision":s.revision,"rootOrder":s.root_order(),"groups":group_list(s, |_| true),"ungrouped":s.profiles.iter().enumerate().filter_map(|(i,p)|p.group_id.is_none().then_some(i)).collect::<Vec<_>>()}),
         ),
         "get_regex_profiles" => profiles(s, a),
         "apply_regex_profile" => apply(s, a),
@@ -295,11 +298,22 @@ pub fn read(s: &Settings, name: &str, a: &Value) -> Result<Value> {
     }
 }
 
-pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<Key>)> {
+pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<Value> {
     // Run on the single writer thread after dequeueing, not on the network
     // thread where another edit could still overtake the request.
     check_revision(s, a)?;
-    let mut strict = None;
+    ensure!(
+        a.get("hotkey").is_none(),
+        "Shortcuts are managed in the desktop editor."
+    );
+    if matches!(name, "move_regex_card" | "move_regex_chain_item")
+        || name == "delete_regex_group" && flag(a, "deleteProfiles")?
+    {
+        ensure!(
+            a.get("expectedRevision").is_some(),
+            "Read get_regex_profiles first and pass its revision as expectedRevision."
+        );
+    }
     let result = match name {
         "upsert_regex_group" => {
             let id = a.get("groupId").map(guid).transpose()?;
@@ -313,8 +327,31 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
         }
         "delete_regex_group" => {
             let id = guid(&a["groupId"])?;
-            s.dissolve(id)?;
-            json!({"deleted":true,"groupId":id,"profilesPreserved":true})
+            let cascade = flag(a, "deleteProfiles")?;
+            let count = if cascade {
+                let ids: Vec<_> = s
+                    .profiles
+                    .iter()
+                    .filter(|p| p.group_id == Some(id))
+                    .map(|p| p.id)
+                    .collect();
+                s.delete_selection(&ids, &[id])?;
+                ids.len()
+            } else {
+                s.dissolve(id)?;
+                0
+            };
+            json!({"deleted":true,"groupId":id,"profilesPreserved":!cascade,"deletedProfileCount":count})
+        }
+        "move_regex_card" => {
+            s.move_card(
+                serde_json::from_value(a["card"].clone())
+                    .context("card must be a profile index or group UUID.")?,
+                serde_json::from_value(a["target"].clone())
+                    .context("target must be a profile index or group UUID.")?,
+                a["after"].as_bool().context("after must be a boolean.")?,
+            )?;
+            json!({"saved":true,"rootOrder":s.root_order()})
         }
         "assign_regex_group" => {
             let id = group(s, a.get("groupId").context("groupId is required.")?)?;
@@ -341,7 +378,9 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
                 Profile::new(string(a, "name")?)
             };
             if a.get("name").is_some() {
-                p.regex_name = string(a, "name")?.into();
+                let name = string(a, "name")?.trim();
+                ensure!(!name.is_empty(), "Enter a profile name.");
+                p.regex_name = name.into();
             }
             if a.get("comment").is_some() {
                 p.description = string(a, "comment")?.into();
@@ -353,28 +392,29 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
             if let Some(v) = a.get("groupId") {
                 p.group_id = group(s, v)?;
             }
-            if let Some(v) = a.get("hotkey") {
-                p.hotkey = Key::parse(v)?;
-            }
             if let Some(v) = a.get("chain") {
                 p.regex_chain.items = rules(v)?;
             }
             engine::validate(p.rules())?;
-            p.renew();
+            if index.is_some() {
+                p.renew();
+            }
             let i = index.unwrap_or(s.profiles.len());
-            strict = s.put(index, p)?;
+            s.put(index, p)?;
             json!({"saved":true,"index":i,"profile":s.profiles[i].dto(i)})
         }
         "delete_regex_profile" => {
             let i = number(a, "index")? as usize;
-            ensure!(i < s.profiles.len(), "Invalid profile index");
-            let removed = s.profiles.remove(i);
-            s.remove_emptied_groups(removed.group_id.into_iter().collect());
+            let id = s.profiles.get(i).context("Invalid profile index")?.id;
+            s.delete_selection(&[id], &[])?;
             json!({"deleted":true,"index":i})
         }
-        "insert_regex_chain_item" | "update_regex_chain_item" | "delete_regex_chain_item" => {
+        "insert_regex_chain_item"
+        | "update_regex_chain_item"
+        | "delete_regex_chain_item"
+        | "move_regex_chain_item" => {
             let i = number(a, "profileIndex")? as usize;
-            let j = number(a, "chainIndex")? as usize;
+            let mut j = number(a, "chainIndex")? as usize;
             let mut p = s
                 .profiles
                 .get(i)
@@ -413,6 +453,14 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
                     }
                     ("updatedItem", items[j].clone())
                 }
+                "move_regex_chain_item" => {
+                    let to = number(a, "toIndex")? as usize;
+                    ensure!(to < items.len(), "Invalid destination chain index.");
+                    let item = items.remove(j);
+                    items.insert(to, item.clone());
+                    j = to;
+                    ("movedItem", item)
+                }
                 _ => ("deletedItem", items.remove(j)),
             };
             if !name.starts_with("delete") {
@@ -434,7 +482,7 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<(Value, Option<
         }
         _ => bail!("Unknown tool {name}"),
     };
-    Ok((result, strict))
+    Ok(result)
 }
 
 fn request(path: &Path, list_only: bool) -> Result<Value> {
@@ -482,9 +530,7 @@ mod tests {
     #[test]
     fn shared_profiles_and_group_identity() {
         let mut s = Settings::default();
-        let g = change(&mut s, "upsert_regex_group", &json!({"name":"문서"}))
-            .unwrap()
-            .0["groupId"]
+        let g = change(&mut s, "upsert_regex_group", &json!({"name":"문서"})).unwrap()["groupId"]
             .clone();
         for _ in 0..2 {
             change(&mut s,"upsert_regex_profile",&json!({"name":"정리","chain":[{"regex":"[\\r\\n]+","replace":" "}],"inputText":"untouched"})).unwrap();
@@ -590,6 +636,130 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn desktop_and_agent_edit_the_same_profile_without_sharing_shortcuts() {
+        use crate::editor;
+        let mut s = Settings::default();
+        let first = change(&mut s, "upsert_regex_profile", &json!({"name":"Pattern","inputText":"sample","chain":[{"regex":"a","replace":"b"},{"regex":"b","replace":"c"}]})).unwrap();
+        assert!(first["profile"].get("hotkey").is_none());
+        let id = s.profiles[0].id;
+        editor::change(
+            &mut s,
+            "shortcut",
+            &json!({"id":id,"modifiers":5,"key":119}),
+        )
+        .unwrap();
+        let revision = s.revision;
+        let edited = change(
+            &mut s,
+            "move_regex_chain_item",
+            &json!({"profileIndex":0,"chainIndex":1,"toIndex":0,"expectedRevision":revision}),
+        )
+        .unwrap();
+        assert_eq!(edited["chainIndex"], 0);
+        assert!(edited["profile"].get("hotkey").is_none());
+        assert_eq!(
+            apply(&s, &json!({"profileIndex":0,"input":"a"})).unwrap()["output"],
+            "b"
+        );
+        let state = editor::state(&s, None, |_| false);
+        let shown = &state["profiles"][0];
+        assert_eq!(shown["previousId"], id);
+        assert_ne!(shown["id"], id);
+        assert_eq!(shown["shortcut"], "Ctrl + Shift + F8");
+        assert_eq!(shown["input"], "sample");
+        assert_eq!(shown["rules"][0]["pattern"], "b");
+        assert!(
+            editor::change(
+                &mut s,
+                "edit",
+                &json!({"id":id,"name":"late","note":"","input":"","rules":[]})
+            )
+            .is_err()
+        );
+        for args in [
+            json!({"index":0,"hotkey":"Alt+F2"}),
+            json!({"index":0,"name":" "}),
+        ] {
+            assert!(change(&mut s, "upsert_regex_profile", &args).is_err());
+        }
+        assert_eq!(state, editor::state(&s, None, |_| false));
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(!saved.to_lowercase().contains("previous"));
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.profiles[0].hotkey, s.profiles[0].hotkey);
+        assert_eq!(restored.profiles[0].previous_id, None);
+        assert!(
+            read(&restored, "get_regex_profiles", &json!({})).unwrap()["profiles"][0]
+                .get("hotkey")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn card_moves_follow_visible_slots_and_guard_group_deletion() {
+        let mut s = Settings::default();
+        let g = s.upsert_group(None, "Docs", None).unwrap();
+        for (i, name) in ["A", "B", "C", "D", "E"].iter().enumerate() {
+            change(
+                &mut s,
+                "upsert_regex_profile",
+                &json!({"name":name,"chain":[],"groupId":(i%2==0).then_some(g)}),
+            )
+            .unwrap();
+        }
+        let rev = s.revision;
+        let root =
+            |s: &Settings| read(s, "get_regex_groups", &json!({})).unwrap()["rootOrder"].clone();
+        assert_eq!(root(&s), json!([g, 1, 3]));
+        let move_card = |s: &mut Settings, card: Value, target: Value, after: bool| {
+            change(
+                s,
+                "move_regex_card",
+                &json!({"card":card,"target":target,"after":after,"expectedRevision":rev}),
+            )
+        };
+        let names = |s: &Settings| {
+            s.profiles
+                .iter()
+                .map(|p| p.regex_name.as_str())
+                .collect::<String>()
+        };
+        move_card(&mut s, json!(0), json!(4), true).unwrap();
+        assert_eq!(names(&s), "CBEDA");
+        move_card(&mut s, json!(4), json!(0), false).unwrap();
+        assert_eq!(names(&s), "ABCDE");
+        move_card(&mut s, json!(0), json!(4), false).unwrap();
+        assert_eq!(names(&s), "CBADE");
+        move_card(&mut s, json!(4), json!(0), true).unwrap();
+        assert_eq!(names(&s), "CBEDA");
+        assert!(move_card(&mut s, json!(0), json!(1), true).is_err());
+        move_card(&mut s, json!(g), json!(1), true).unwrap();
+        assert_eq!(root(&s), json!([1, g, 3]));
+        move_card(&mut s, json!(3), json!(1), false).unwrap();
+        assert_eq!(names(&s), "CDEBA");
+        assert_eq!(root(&s), json!([1, 3, g]));
+        change(&mut s, "delete_regex_profile", &json!({"index":1})).unwrap();
+        assert_eq!(root(&s), json!([2, g]));
+        for args in [
+            json!({"groupId":g,"deleteProfiles":true}),
+            json!({"groupId":g,"deleteProfiles":true,"expectedRevision":Uuid::new_v4()}),
+        ] {
+            assert!(change(&mut s, "delete_regex_group", &args).is_err());
+        }
+        assert_eq!(names(&s), "CEBA");
+        let report = change(
+            &mut s,
+            "delete_regex_group",
+            &json!({"groupId":g,"deleteProfiles":true,"expectedRevision":rev}),
+        )
+        .unwrap();
+        assert_eq!(report["deletedProfileCount"], 3);
+        assert_eq!(names(&s), "B");
+        assert_eq!(root(&s), json!([0]));
+        s.validate().unwrap();
     }
 
     #[test]

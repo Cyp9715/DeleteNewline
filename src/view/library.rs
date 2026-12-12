@@ -117,6 +117,55 @@ impl Editor {
         self.groups.iter().find(|g| g.id == *id)
     }
 
+    // Refresh untouched fields if another client edited this item. A draft
+    // stays available to copy, with its old token so it cannot overwrite a save.
+    pub(crate) fn sync_metadata(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(Popup::Metadata {
+            target,
+            original,
+            name,
+            description,
+            group_id,
+            submitting: false,
+            ..
+        }) = &self.popup
+        else {
+            return;
+        };
+        let replacement = match target {
+            CardId::Group(id) => match self.groups.iter().find(|g| g.id == *id) {
+                Some(g) if g.name == original.0 && g.description == original.1 => return,
+                Some(_) => Some(target.clone()),
+                None => None,
+            },
+            CardId::Profile(id) => match model::profile_change(&self.profiles, *id) {
+                model::ProfileChange::Unchanged => return,
+                model::ProfileChange::Updated(id, _) => Some(CardId::Profile(id)),
+                model::ProfileChange::Removed => None,
+            },
+        };
+        if name.read(cx).value().as_ref() != original.0
+            || description.read(cx).value().as_ref() != original.1
+            || *group_id != original.2
+        {
+            self.notify_user(
+                self.l(
+                    "This item changed. Copy your draft and reopen it.",
+                    "항목이 변경되었습니다. 작성 중인 내용을 복사하고 다시 열어 주세요.",
+                ),
+                ToastKind::Warning,
+                cx,
+            );
+            return;
+        }
+        self.input_menu = None;
+        self.popup = None;
+        w.focus(&self.root, cx);
+        if let Some(next) = replacement {
+            self.edit_metadata(next, w, cx);
+        }
+    }
+
     pub(super) fn edit_metadata(&mut self, target: CardId, w: &mut Window, cx: &mut Cx) {
         self.stop_recording(w, cx);
         let (name, description) = match &target {
@@ -134,6 +183,7 @@ impl Editor {
             }
         };
         // These are drafts. Cancelling the dialog leaves the live form untouched.
+        let original = (name.clone(), description.clone());
         let name = field(name, "", w, cx);
         let placeholder = self.l("Optional", "선택 사항");
         let description = cx.new(|cx| {
@@ -153,6 +203,7 @@ impl Editor {
             CardId::Group(_) => None,
         };
         self.popup = Some(Popup::Metadata {
+            original: (original.0, original.1, group_id.clone()),
             group_id,
             choices: None,
             submitting: false,
@@ -166,6 +217,7 @@ impl Editor {
     pub(crate) fn submit_metadata(&mut self, w: &mut Window, cx: &mut Cx) {
         self.stop_recording(w, cx);
         let Some(Popup::Metadata {
+            original,
             group_id,
             choices: None,
             submitting: false,
@@ -186,7 +238,7 @@ impl Editor {
             );
             return;
         }
-        match target {
+        let command = match target {
             CardId::Group(id) => {
                 let folded = name.to_lowercase();
                 if self
@@ -204,21 +256,19 @@ impl Editor {
                     );
                     return;
                 }
-                self.send(json!({"op":"group","group":id,"name":name,"description":description}));
+                json!({"op":"group","group":id,"name":name,"description":description,
+                    "original":{"name":original.0, "description":original.1}})
             }
             CardId::Profile(id) => {
                 let command = json!({"op":"metadata","id":id,"name":name,"note":description,"group":group_id});
                 self.flush(cx);
-                if let Some(Popup::Metadata { submitting, .. }) = &mut self.popup {
-                    *submitting = true;
-                }
-                self.send(command);
-                cx.notify();
-                return;
+                command
             }
+        };
+        if let Some(Popup::Metadata { submitting, .. }) = &mut self.popup {
+            *submitting = true;
         }
-        self.popup = None;
-        w.focus(&self.root, cx);
+        self.send(command);
         cx.notify();
     }
 

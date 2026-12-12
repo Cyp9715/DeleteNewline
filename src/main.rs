@@ -61,6 +61,7 @@ enum DragOrigin {
 enum Popup {
     Metadata {
         target: CardId,
+        original: (String, String, Option<String>),
         name: Field,
         description: Entity<TextareaState>,
         group_id: Option<String>,
@@ -321,11 +322,6 @@ impl Editor {
                     gpui_component::set_locale(if settings.ko { "ko" } else { "en" });
                 }
                 let topmost_changed = settings.top != self.settings.top;
-                let old_index = self
-                    .form
-                    .as_ref()
-                    .and_then(|f| self.profiles.iter().position(|p| p.id == f.id))
-                    .unwrap_or(0);
                 self.settings = settings;
                 self.groups = groups;
                 if self
@@ -363,20 +359,17 @@ impl Editor {
                     self.selection.single(id);
                     self.grid_scroll.scroll_to_bottom();
                 } else if self.page == Page::Detail
-                    && !self.profiles.iter().any(|p| Some(p.id) == current)
+                    && let Some(id) = current
                 {
-                    if (self.dirty || self.saving.is_some()) && current.is_some() {
-                        self.notify_user(self.l("This profile changed externally. Copy your edits or reload.", "다른 곳에서 변경한 프로필입니다. 편집 내용을 복사하거나 새로 고치세요."),ToastKind::Recovery,cx);
-                    } else if let Some(p) = self
-                        .profiles
-                        .get(old_index.min(self.profiles.len().saturating_sub(1)))
-                    {
-                        self.select_one(p.id, w, cx);
-                    } else {
-                        self.form = None;
-                        self.page = Page::Grid;
-                        self.selection = Selection::default();
-                    }
+                    self.sync_detail(id, w, cx);
+                }
+                self.sync_metadata(w, cx);
+            }
+            Response::GroupSaved { group } => {
+                if matches!(&self.popup, Some(Popup::Metadata {target:CardId::Group(id), submitting:true, ..}) if *id == group)
+                {
+                    self.popup = None;
+                    w.focus(&self.root, cx);
                 }
             }
             Response::Metadata { id } => {
@@ -481,6 +474,48 @@ impl Editor {
             Response::Activate => platform::activate(w),
         }
         cx.notify();
+    }
+
+    fn sync_detail(&mut self, id: u64, w: &mut Window, cx: &mut Cx) {
+        let change = model::profile_change(&self.profiles, id);
+        if change == model::ProfileChange::Unchanged {
+            return;
+        }
+        self.stop_recording(w, cx);
+        self.input_menu = None;
+        if self.dragging.take().is_some() {
+            cx.stop_active_drag(w);
+        }
+        if self.dirty || self.saving.is_some() {
+            self.debounce = None;
+            self.notify_user(
+                self.l(
+                    "This profile changed externally. Copy your edits or reload.",
+                    "다른 곳에서 변경한 프로필입니다. 편집 내용을 복사하거나 새로 고치세요.",
+                ),
+                ToastKind::Recovery,
+                cx,
+            );
+            return;
+        }
+        self.forward.clear();
+        if matches!(self.toast, Some((_, ToastKind::Preview))) {
+            self.dismiss_toast(cx);
+        }
+        if let model::ProfileChange::Updated(id, group) = change {
+            if self.current_group != group {
+                self.current_group = group;
+                self.grid_scroll.set_offset(point(px(0.), px(0.)));
+            }
+            self.select_one(id, w, cx);
+        } else {
+            self.form = None;
+            self.page = Page::Grid;
+            self.selection = Selection::default();
+        }
+        if self.popup.is_none() {
+            w.focus(&self.root, cx);
+        }
     }
 
     fn select_one(&mut self, id: u64, w: &mut Window, cx: &mut Cx) {

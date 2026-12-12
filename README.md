@@ -11,7 +11,9 @@ Delete Newline runs repeatable text transformations locally. A profile is an ord
 |---|---|
 | `DeleteNewline --mcp-stdio` | Launch a read-only MCP server without a window, tray icon or network listener. |
 | `http://127.0.0.1:39333/mcp/text` | Use the same three read-only tools while the Windows app is running. |
-| `http://127.0.0.1:39333/mcp` | Manage profiles, groups and settings from a trusted local client. |
+| `http://127.0.0.1:39333/mcp` | Run transformations and manage shared profiles, groups, rules, card order and settings from a trusted local client. |
+
+Changes saved through MCP appear in the open editor and survive restarts. People and agents can edit or delete the same profiles and groups. Removing a group keeps its profiles unless the client explicitly requests deletion of its contents. Shortcuts stay under desktop control. Running a profile or testing a chain leaves no history and never replaces a saved example.
 
 Both HTTP addresses use the default port. The Rust engine, CLI and stdio server also run on Linux. Build them with `cargo build --locked --release -p delete-newline-host`. Use `--data-dir` to select a folder containing `Settings.json`.
 

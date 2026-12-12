@@ -232,7 +232,8 @@ def smoke(exe, folder):
         assert json.loads(settings.read_bytes())["McpEnabled"] is True
         assert tool("get_app_settings")["Theme"] == "Dark"
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
-        assert len(tools) == 14
+        assert len(tools) == 16
+        assert "hotkey" not in tools["upsert_regex_profile"]["inputSchema"]["properties"]
         assert tools["apply_regex_profile"]["annotations"]["readOnlyHint"]
         assert "description" in tools["upsert_regex_group"]["inputSchema"]["properties"]
         description = "문서와 PDF에서 가져온 문장 정리"
@@ -256,6 +257,7 @@ def smoke(exe, folder):
         assert all("chain" not in p and "inputText" not in p for p in catalog["profiles"])
         details = tool("get_regex_profiles", profileIndex=0, expectedRevision=revision)
         assert len(details["profiles"]) == 1 and details["profiles"][0]["inputText"] == "unchanged"
+        assert "hotkey" not in details["profiles"][0]
         assert tool("test_regex_chain", input="A", chain=[{"regex": "A"}], outputOnly=True) == {"output": ""}
         assert tool("apply_regex_profile", expectedRevision=revision, **request) == cli(request)
         result = tool("apply_regex_profile", **request)
@@ -314,13 +316,46 @@ def smoke(exe, folder):
         assert tool("apply_regex_profile", profileName=target, input="X")["profileIndex"] == 2
         for i in range(12, 1, -1):
             tool("delete_regex_profile", index=i)
-        tool("set_app_setting", key="Theme", value="Light")
+        # The editor and the full MCP route share one persistent ordering.
+        created = tool("upsert_regex_group", name="Workflow")
+        workflow = created["groupId"]
+        assert tool("get_regex_groups")["rootOrder"] == [1, group, workflow]
+        temp = tool("upsert_regex_profile", name="Pipeline", groupId=workflow,
+                    chain=[{"regex": "A", "replace": "B"}, {"regex": "B", "replace": "C"}],
+                    expectedRevision=created["revision"])
+        assert "hotkey" not in temp["profile"]
+        reordered = tool("move_regex_chain_item", profileIndex=temp["index"], chainIndex=1,
+                         toIndex=0, expectedRevision=temp["revision"])
+        assert reordered["chainIndex"] == 0
+        assert tool("apply_regex_profile", profileName="Pipeline", input="A")["output"] == "B"
+        moved = tool("move_regex_card", card=workflow, target=group, after=False,
+                     expectedRevision=reordered["revision"])
+        assert moved["rootOrder"] == [1, workflow, group], moved
+        assert tool("get_regex_groups")["revision"] == moved["revision"]
+        tool("delete_regex_group", fail=True, groupId=workflow, deleteProfiles=True)
+        tool("delete_regex_group", fail=True, groupId=workflow, deleteProfiles=True,
+             expectedRevision=reordered["revision"])
+        assert tool("get_regex_groups")["rootOrder"] == moved["rootOrder"]
+        settings_revision = tool("get_app_settings")["revision"]
+        assert settings_revision == moved["revision"]
+        updated = tool("set_app_setting", key="Theme", value="Light", expectedRevision=settings_revision)
+        tool("set_app_setting", fail=True, key="Theme", value="Dark", expectedRevision=settings_revision)
+        assert tool("get_app_settings")["revision"] == updated["revision"]
         prior_session = tool("get_regex_profiles", summary=True)["revision"]
         print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
     assert cli(request)["output"] == "자료 검증 📚"
     with started(command, port, folder):
         tool("delete_regex_profile", fail=True, expectedRevision=prior_session, index=0)
+        restored = tool("get_regex_groups")
+        assert restored["rootOrder"] == [1, workflow, group]
+        assert tool("apply_regex_profile", profileName="Pipeline", input="A")["output"] == "B"
+        removed = tool("delete_regex_group", groupId=workflow, deleteProfiles=True,
+                       expectedRevision=restored["revision"])
+        assert removed["deletedProfileCount"] == 1
+        assert tool("get_regex_groups")["rootOrder"] == [1, group]
+        assert not tool("get_regex_profiles", query="Pipeline")["profiles"]
+        print("Card and rule order survived restart. Guarded group deletion removed only its members.")
         assert tool("apply_regex_profile", **request)["output"] == "자료 검증 📚"
         assert tool("get_regex_groups")["groups"][0]["description"] == description
         assert tool("get_app_settings")["Theme"] == "Light"

@@ -237,6 +237,8 @@ impl Host {
         self.state(focus);
         if op == "metadata" {
             self.send(json!({"kind":"metadata","id":a["id"]}));
+        } else if op == "group" {
+            self.send(json!({"kind":"groupsaved","group":a["group"]}));
         }
         Ok(())
     }
@@ -255,9 +257,10 @@ impl Host {
             "Request expired."
         );
         let mut next = (*self.settings).clone();
-        let (response, key) = agent::change(&mut next, name, args)?;
-        self.commit(next, key)?;
+        let mut response = agent::change(&mut next, name, args)?;
+        self.commit(next, None)?;
         self.state(None);
+        response["revision"] = json!(self.settings.revision);
         Ok(response)
     }
     fn event(&mut self, event: Event) {

@@ -654,7 +654,7 @@ mod tests {
     }
     #[test]
     fn catalog_and_negotiation() {
-        assert_eq!(TOOLS["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(TOOLS["tools"].as_array().unwrap().len(), 16);
         for (message, code) in [
             (json!([]), -32600),
             (
@@ -688,6 +688,10 @@ mod tests {
             (
                 "upsert_regex_profile",
                 json!({"profileIndex":0, "name":"edit", "chain":[]}),
+            ),
+            (
+                "upsert_regex_profile",
+                json!({"index":0,"hotkey":"Ctrl+F5"}),
             ),
             ("delete_regex_profile", json!({})),
             ("get_regex_profiles", json!({"summmary":true})),

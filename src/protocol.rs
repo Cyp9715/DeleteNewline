@@ -11,6 +11,8 @@ pub struct Rule {
 #[derive(Clone, Debug, Deserialize, PartialEq, Default)]
 pub struct Profile {
     pub id: u64,
+    #[serde(rename = "previousId", default)]
+    pub previous_id: Option<u64>,
     pub group: Option<String>,
     #[serde(rename = "name", alias = "regexName")]
     pub regex_name: String,
@@ -56,6 +58,9 @@ pub enum Response {
     },
     Metadata {
         id: u64,
+    },
+    GroupSaved {
+        group: String,
     },
     Saved {
         id: u64,

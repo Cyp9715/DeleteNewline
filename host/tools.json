@@ -81,7 +81,7 @@
           "summary": {
             "type": "boolean",
             "default": false,
-            "description": "Omit test inputs, hotkeys and chains."
+            "description": "Omit saved examples and rule chains."
           },
           "profileIndex": {
             "type": "integer",
@@ -177,7 +177,7 @@
     {
       "name": "get_regex_groups",
       "title": "List groups and their members",
-      "description": "Read group IDs, descriptions and global profile indices. For profile names and purposes use get_regex_profiles with summary=true.",
+      "description": "Read visible card order and revision. rootOrder lists ungrouped profile indices (numbers) and group IDs (UUID strings). Each group's profileIndices lists its members in display order.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -194,7 +194,7 @@
     {
       "name": "get_app_settings",
       "title": "Read application settings",
-      "description": "Read theme, language, startup, tray, notifications and the local MCP endpoints.",
+      "description": "Read the current revision, theme, language, startup, tray, notifications and local MCP endpoints.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -211,7 +211,7 @@
     {
       "name": "upsert_regex_group",
       "title": "Create or edit a profile group",
-      "description": "Omit groupId to create a named group. Supply an existing groupId to edit its name or description without changing shortcuts or rules.",
+      "description": "Create a persistent group with name and optional description. Include groupId and expectedRevision to edit an existing group. Use assign_regex_group to add profiles.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -249,7 +249,7 @@
     {
       "name": "assign_regex_group",
       "title": "Move profiles to a group",
-      "description": "Move profiles in one transaction. Use global zero-based profileIndices from get_regex_profiles and a groupId from get_regex_groups. Send null to ungroup.",
+      "description": "Move profiles to an existing group using global profileIndices and groupId. Use null to move them to the root. A group disappears when its last member leaves.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -290,9 +290,68 @@
       }
     },
     {
+      "name": "move_regex_card",
+      "title": "Reorder cards in the desktop editor",
+      "description": "Use get_regex_groups to pick a card and a target at the root or inside the same group. Set after=false to insert before the target. To change membership use assign_regex_group. Read indices again after moving.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "card": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "string",
+                "format": "uuid"
+              }
+            ],
+            "description": "Profile index or group UUID to move."
+          },
+          "target": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "string",
+                "format": "uuid"
+              }
+            ],
+            "description": "Another profile index or group UUID in the same view."
+          },
+          "after": {
+            "type": "boolean",
+            "description": "True places the card after the target, false places it before."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Copy revision from the latest catalog. Refresh it after a change."
+          }
+        },
+        "required": [
+          "card",
+          "target",
+          "after",
+          "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Reorder cards in the desktop editor",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "delete_regex_group",
-      "title": "Remove a group and keep its profiles",
-      "description": "Delete only the named group. Its profiles become ungrouped and retain all rules and shortcuts.",
+      "title": "Remove a group or delete it with its profiles",
+      "description": "Remove a group. By default all profiles return to the root. To permanently delete every member too, pass deleteProfiles=true and the current expectedRevision from get_regex_groups.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -304,6 +363,11 @@
             "type": "string",
             "format": "uuid",
             "description": "Copy revision from the latest catalog. Refresh it after a change."
+          },
+          "deleteProfiles": {
+            "type": "boolean",
+            "default": false,
+            "description": "True permanently deletes the group and all its profiles. False keeps every profile."
           }
         },
         "required": [
@@ -312,7 +376,7 @@
         "additionalProperties": false
       },
       "annotations": {
-        "title": "Remove a group and keep its profiles",
+        "title": "Remove a group or delete it with its profiles",
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
@@ -322,7 +386,7 @@
     {
       "name": "upsert_regex_profile",
       "title": "Save or edit a profile",
-      "description": "Writes immediately. To create, send name and chain. To update, send index, expectedRevision and just the changed fields. Test with test_regex_chain first. Omit hotkey and inputText unless requested.",
+      "description": "Save a shared profile in the desktop editor. Create with name and chain. For a partial edit send index, expectedRevision and only changed fields. Test rules first. Omit inputText to keep the saved example.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -349,50 +413,15 @@
           },
           "inputText": {
             "type": "string",
-            "description": "Optional saved example. Never copy the current task input here unless requested."
+            "description": "Optional persistent example shown in the editor. Never use this for a one-off transformation."
           },
           "input": {
             "type": "string",
             "description": "Legacy alias of inputText. Saves this string permanently."
           },
-          "hotkey": {
-            "description": "Only set on request. Prefer a string like Ctrl+Shift+Q or Win+F8.",
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "modifiers": {
-                    "description": "Modifier names as a '+' string such as Control+Shift or an array such as [Control, Shift]. Alt is accepted as an alias for Menu.",
-                    "oneOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      }
-                    ]
-                  },
-                  "key": {
-                    "type": "string",
-                    "description": "Key name such as Q, F1, Enter, Space or Number1. Use a string even for digits."
-                  }
-                },
-                "required": [
-                  "key"
-                ],
-                "additionalProperties": false
-              }
-            ]
-          },
           "chain": {
             "type": "array",
-            "description": "Full ordered regex chain. Use insert/update/delete_regex_chain_item for one-rule edits instead of rebuilding this array.",
+            "description": "Full ordered rules. To change just one rule, use the individual insert, update, move or delete tools.",
             "items": {
               "type": "object",
               "properties": {
@@ -531,9 +560,53 @@
       }
     },
     {
+      "name": "move_regex_chain_item",
+      "title": "Move a rule within a profile",
+      "description": "Move a rule from chainIndex to its final zero-based toIndex. Other rules keep their relative order. The returned chainIndex is the new position.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based profile index returned by get_regex_profiles."
+          },
+          "chainIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based existing rule index within the profile's chain."
+          },
+          "toIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Final zero-based position. Use 0 for first."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Copy revision from the latest catalog. Refresh it after a change."
+          }
+        },
+        "required": [
+          "profileIndex",
+          "chainIndex",
+          "toIndex",
+          "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Move a rule within a profile",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "delete_regex_chain_item",
       "title": "Delete one regex rule from a profile chain",
-      "description": "Remove one rule at chainIndex, shifting subsequent rules left. Keeps the profile and hotkey.",
+      "description": "Remove the rule at chainIndex. Later rules move up. The profile remains.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -570,7 +643,7 @@
     {
       "name": "delete_regex_profile",
       "title": "Delete a regex profile",
-      "description": "Delete a whole regex profile by zero-based profile index and unregister its hotkey immediately. To delete only one rule inside a profile, use delete_regex_chain_item instead.",
+      "description": "Permanently delete one profile using index and the latest expectedRevision. Its group disappears if it loses its last member.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -601,13 +674,18 @@
     {
       "name": "set_app_setting",
       "title": "Change one application setting",
-      "description": "Save one preference immediately. Setting McpEnabled to false disconnects this client. Change the port in the app while MCP is off.",
+      "description": "Save one preference. Pass the revision from get_app_settings as expectedRevision. Disabling McpEnabled disconnects this client. Change the port in the app while MCP is off.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "key": {
             "type": "string",
-            "description": "Theme, Language, Notification, StartOnTray, TopMost, StartupTask, McpEnabled or McpPort."
+              "description": "Theme, Language, Notification, StartOnTray, TopMost, StartupTask, McpEnabled or McpPort."
+            },
+            "expectedRevision": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Use the revision returned by get_app_settings to avoid overwriting a newer change."
           },
           "value": {
             "description": "Use Dark, Light or Default for Theme, en-US or ko-KR for Language, a boolean for switches, or an integer for the port.",

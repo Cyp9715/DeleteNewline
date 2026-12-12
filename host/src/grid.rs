@@ -1,12 +1,12 @@
 //! The root grid interleaves folders and ungrouped profiles. Folder positions
 //! are presentation metadata, independent of the indices used by MCP.
-use crate::data::Settings;
+use crate::{data::Settings, messages};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, Hash, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Card {
     Profile(u64),
@@ -21,6 +21,131 @@ pub struct Move {
 }
 
 impl Settings {
+    // Both clients delete a selection, including the exact members they saw.
+    // Never expand a pending UI confirmation after another client added a member.
+    pub(crate) fn delete_selection(
+        &mut self,
+        profile_ids: &[u64],
+        group_ids: &[Uuid],
+    ) -> Result<()> {
+        let ids: HashSet<_> = profile_ids.iter().copied().collect();
+        let groups: HashSet<_> = group_ids.iter().copied().collect();
+        ensure!(
+            (!ids.is_empty() || !groups.is_empty())
+                && ids.len() == profile_ids.len()
+                && groups.len() == group_ids.len(),
+            messages::SELECTION
+        );
+        let changed = crate::messages::Text(
+            "The selection changed. Nothing was deleted. Select the items again.",
+            "선택한 항목이 변경되어 삭제하지 않았습니다. 다시 선택하세요.",
+        );
+        ensure!(
+            self.groups
+                .iter()
+                .filter(|g| groups.contains(&g.id))
+                .count()
+                == groups.len(),
+            changed
+        );
+        let mut found = 0;
+        for p in &self.profiles {
+            let selected = ids.contains(&p.id);
+            found += usize::from(selected);
+            if !groups.is_empty()
+                && let Some(group) = p.group_id
+            {
+                ensure!(groups.contains(&group) == selected, changed);
+            }
+        }
+        ensure!(found == ids.len(), changed);
+        let mut cards = self.grid();
+        cards.retain(|card| match card {
+            Card::Profile(id) => !ids.contains(id),
+            Card::Group(id) => !groups.contains(id),
+        });
+        let emptied = self
+            .profiles
+            .iter()
+            .filter(|p| ids.contains(&p.id))
+            .filter_map(|p| p.group_id)
+            .filter(|id| !groups.contains(id))
+            .collect();
+        self.profiles.retain(|p| !ids.contains(&p.id));
+        self.groups.retain(|g| !groups.contains(&g.id));
+        self.place_groups(&cards);
+        self.remove_emptied_groups(emptied);
+        Ok(())
+    }
+
+    // The wire protocol uses catalog indices. The grid uses live profile IDs,
+    // which are never exposed to MCP clients or persisted in Settings.json.
+    pub(crate) fn root_order(&self) -> Vec<Card> {
+        let indices: HashMap<_, _> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i as u64))
+            .collect();
+        self.grid()
+            .into_iter()
+            .map(|card| match card {
+                Card::Profile(id) => Card::Profile(indices[&id]),
+                group => group,
+            })
+            .collect()
+    }
+
+    pub(crate) fn move_card(&mut self, card: Card, target: Card, after: bool) -> Result<()> {
+        let resolve = |card| -> Result<Card> {
+            match card {
+                Card::Profile(i) => Ok(Card::Profile(
+                    self.profiles
+                        .get(usize::try_from(i)?)
+                        .context("Invalid profile index.")?
+                        .id,
+                )),
+                Card::Group(id) => {
+                    self.group(id)?;
+                    Ok(card)
+                }
+            }
+        };
+        let card = resolve(card)?;
+        let target = resolve(target)?;
+        ensure!(card != target, "Choose a different destination.");
+        if let (Card::Profile(source), Card::Profile(anchor)) = (card, target) {
+            let i = self.index(source)?;
+            let j = self.index(anchor)?;
+            if let Some(id) = self.profiles[i].group_id {
+                ensure!(
+                    self.profiles[j].group_id == Some(id),
+                    "Use assign_regex_group before moving between groups."
+                );
+                // A group's members can be interleaved with other profiles.
+                // Shift only its slots, without cloning rules or examples.
+                let mut at = i;
+                let mut step = |k: usize| {
+                    if self.profiles[k].group_id == Some(id) {
+                        self.profiles.swap(at, k);
+                        at = k;
+                    }
+                };
+                if i < j {
+                    (i + 1..j + usize::from(after)).for_each(&mut step);
+                } else {
+                    (j + usize::from(after)..i).rev().for_each(&mut step);
+                }
+                return Ok(());
+            }
+        }
+        self.arrange(Move {
+            cards: vec![card],
+            target,
+            after,
+        })
+    }
+
     pub fn grid(&self) -> Vec<Card> {
         // Legacy settings have no positions. Show a folder at its first
         // member, and append empty folders in their original order.

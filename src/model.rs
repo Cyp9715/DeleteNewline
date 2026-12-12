@@ -2,6 +2,27 @@ use crate::protocol::{Group, Profile};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[derive(Debug, PartialEq)]
+pub enum ProfileChange {
+    Unchanged,
+    Updated(u64, Option<String>),
+    Removed,
+}
+
+// The position and name can both be reused. A replacement token is the
+// only way to follow the same profile after a remote change.
+pub fn profile_change(profiles: &[Profile], id: u64) -> ProfileChange {
+    for p in profiles {
+        if p.id == id {
+            return ProfileChange::Unchanged;
+        }
+        if p.previous_id == Some(id) {
+            return ProfileChange::Updated(p.id, p.group.clone());
+        }
+    }
+    ProfileChange::Removed
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(untagged)]
 pub enum CardId {
@@ -311,6 +332,21 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn a_detail_view_follows_edits_and_moves_but_never_a_reused_position() {
+        let mut rows = [profile(1, None), profile(2, None)];
+        rows.swap(0, 1);
+        assert_eq!(profile_change(&rows, 1), ProfileChange::Unchanged);
+        rows[1] = profile(3, Some("docs"));
+        rows[1].previous_id = Some(1);
+        assert_eq!(
+            profile_change(&rows, 1),
+            ProfileChange::Updated(3, Some("docs".into()))
+        );
+        assert_eq!(profile_change(&rows[..1], 1), ProfileChange::Removed);
+        assert_eq!(profile_change(&[], 3), ProfileChange::Removed);
+    }
+
     #[test]
     fn selection_survives_a_drag_and_only_contains_visible_members() {
         let mut s = Selection::default();

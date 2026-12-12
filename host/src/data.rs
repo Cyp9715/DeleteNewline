@@ -53,6 +53,10 @@ fn chain_items<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Rule>
 pub struct Profile {
     #[serde(skip, default = "fresh_id")]
     pub id: u64,
+    // A new editor token rejects late saves. The previous token lets an open
+    // form follow the same profile, without using a mutable catalog index.
+    #[serde(skip)]
+    pub previous_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<Uuid>,
     #[serde(
@@ -109,6 +113,7 @@ impl Profile {
     pub fn new(regex_name: &str) -> Self {
         Self {
             id: fresh_id(),
+            previous_id: None,
             group_id: None,
             regex_name: regex_name.into(),
             description: String::new(),
@@ -119,7 +124,7 @@ impl Profile {
         }
     }
     pub fn renew(&mut self) {
-        self.id = fresh_id();
+        self.previous_id = Some(std::mem::replace(&mut self.id, fresh_id()));
     }
     pub fn rules(&self) -> &[Rule] {
         &self.regex_chain.items
@@ -155,7 +160,7 @@ impl Profile {
     }
     pub fn dto(&self, i: usize) -> Value {
         json!({"index":i,"groupId":self.group_id,"name":self.regex_name,"comment":self.description,"inputText":self.input_text,
-            "hotkey":self.hotkey.dto(),"chain":self.rules().iter().map(|r|json!({"regex":r.pattern,"replace":r.replacement})).collect::<Vec<_>>()})
+            "chain":self.rules().iter().map(|r|json!({"regex":r.pattern,"replace":r.replacement})).collect::<Vec<_>>()})
     }
 }
 

@@ -43,8 +43,9 @@ impl Serialize for ProfileRow {
         }
 
         let p = &self.profile;
-        let mut row = serializer.serialize_struct("Profile", 8)?;
+        let mut row = serializer.serialize_struct("Profile", 9)?;
         row.serialize_field("id", &p.id)?;
+        row.serialize_field("previousId", &p.previous_id)?;
         row.serialize_field("group", &p.group_id)?;
         row.serialize_field("name", &p.regex_name)?;
         row.serialize_field("note", &p.description)?;
@@ -133,56 +134,6 @@ struct DeleteSelection {
     groups: Vec<Uuid>,
 }
 
-// The editor confirms a snapshot of all affected profiles. Never expand
-// a group here: MCP may have added a member while the prompt was open.
-fn delete_selection(s: &mut Settings, a: &Value) -> Result<()> {
-    let request = DeleteSelection::deserialize(a)?;
-    let ids: HashSet<_> = request.ids.iter().copied().collect();
-    let groups: HashSet<_> = request.groups.iter().copied().collect();
-    ensure!(
-        (!ids.is_empty() || !groups.is_empty())
-            && ids.len() == request.ids.len()
-            && groups.len() == request.groups.len(),
-        messages::SELECTION
-    );
-    let changed = Text(
-        "The selection changed. Nothing was deleted. Select the items again.",
-        "선택한 항목이 변경되어 삭제하지 않았습니다. 다시 선택하세요.",
-    );
-    ensure!(
-        s.groups.iter().filter(|g| groups.contains(&g.id)).count() == groups.len(),
-        changed
-    );
-    let mut found = 0;
-    for p in &s.profiles {
-        let selected = ids.contains(&p.id);
-        found += usize::from(selected);
-        if !groups.is_empty()
-            && let Some(group) = p.group_id
-        {
-            ensure!(groups.contains(&group) == selected, changed);
-        }
-    }
-    ensure!(found == ids.len(), changed);
-    let mut cards = s.grid();
-    cards.retain(|card| match card {
-        Card::Profile(id) => !ids.contains(id),
-        Card::Group(id) => !groups.contains(id),
-    });
-    let emptied = s
-        .profiles
-        .iter()
-        .filter(|p| ids.contains(&p.id))
-        .filter_map(|p| p.group_id)
-        .filter(|id| !groups.contains(id))
-        .collect();
-    s.profiles.retain(|p| !ids.contains(&p.id));
-    s.groups.retain(|g| !groups.contains(&g.id));
-    s.place_groups(&cards);
-    s.remove_emptied_groups(emptied);
-    Ok(())
-}
-
 #[derive(Default)]
 pub struct Edit {
     pub focus: Option<u64>,
@@ -202,7 +153,16 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
                 .get("description")
                 .map(|_| string(a, "description"))
                 .transpose()?;
-            s.upsert_group(Some(guid(&a["group"])?), string(a, "name")?, description)?;
+            let id = guid(&a["group"])?;
+            if let Some(original) = a.get("original") {
+                let current = &s.groups[s.group(id)?];
+                ensure!(
+                    original["name"] == current.name
+                        && original["description"] == current.description,
+                    messages::SELECTION
+                );
+            }
+            s.upsert_group(Some(id), string(a, "name")?, description)?;
         }
         "ungroup" => s.dissolve(guid(&a["group"])?)?,
         "combine" => {
@@ -215,7 +175,10 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
             ensure!(order.len() == s.profiles.len(), messages::SELECTION);
             s.profiles = order.into_iter().map(|i| s.profiles[i].clone()).collect();
         }
-        "delete" => delete_selection(s, a)?,
+        "delete" => {
+            let request = DeleteSelection::deserialize(a)?;
+            s.delete_selection(&request.ids, &request.groups)?;
+        }
         "new" => {
             let mut p = Profile::new(s.l("New regex", "새 정규식"));
             p.group_id = group()?;
@@ -568,6 +531,24 @@ mod tests {
         assert_eq!(s.grid().len(), 4);
         assert!(s.profiles.iter().all(|p| p.group_id.is_none()));
         s.validate().unwrap();
+    }
+
+    #[test]
+    fn a_group_dialog_cannot_overwrite_an_agent_edit() {
+        let mut s = Settings::default();
+        let id = s.upsert_group(None, "Docs", Some("v1")).unwrap();
+        let mut request = json!({"group":id,"name":"Updated","description":"new","original":{"name":"Docs","description":"v1"}});
+        crate::agent::change(
+            &mut s,
+            "upsert_regex_group",
+            &json!({"groupId":id, "name":"Docs", "description":"v2"}),
+        )
+        .unwrap();
+        assert!(change(&mut s, "group", &request).is_err());
+        assert_eq!(s.groups[0].description, "v2");
+        request["original"]["description"] = json!("v2");
+        change(&mut s, "group", &request).unwrap();
+        assert_eq!(s.groups[0].name, "Updated");
     }
 
     #[test]
