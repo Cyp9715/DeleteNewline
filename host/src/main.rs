@@ -1,27 +1,52 @@
-#![windows_subsystem = "windows"]
-mod agent;
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
 #[path = "../../src/countdown.rs"]
 mod countdown;
-mod data;
+#[cfg(windows)]
 mod desktop;
-mod editor;
-mod engine;
+#[cfg(windows)]
+mod editor_process;
+#[cfg(windows)]
 #[path = "../../src/fluent.rs"]
 pub mod fluent;
-mod grid;
-mod keys;
+#[cfg(windows)]
 mod latest;
-mod mcp;
-mod messages;
+#[cfg(windows)]
 mod os;
-mod pattern;
+#[cfg(windows)]
 mod skills;
+#[cfg(windows)]
 mod toast;
+#[cfg(windows)]
 mod window;
+
 use anyhow::{Context, Result, ensure};
+use delete_newline_core::{agent, mcp};
+#[cfg(windows)]
+use delete_newline_core::{data, editor, engine, keys, messages};
 use std::{env, path::PathBuf, process::ExitCode};
+#[cfg(windows)]
 use windows_sys::Win32::System::Com::*;
+
+#[cfg(not(windows))]
+mod os {
+    use super::*;
+
+    pub fn directory() -> Result<PathBuf> {
+        let base = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
+            .context("Pass --data-dir or set HOME")?;
+        Ok(base.join("delete-newline"))
+    }
+
+    pub fn packaged() -> bool {
+        false
+    }
+}
 
 fn start() -> Result<i32> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -29,10 +54,12 @@ fn start() -> Result<i32> {
         println!("Delete Newline {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
+    #[cfg(windows)]
     if args.iter().any(|a| a == "--install-skill") {
         skills::install()?;
         return Ok(0);
     }
+    #[cfg(windows)]
     if args.iter().any(|a| a == "--remove-login-entry") {
         os::set_startup(false)?;
         return Ok(0);
@@ -48,17 +75,38 @@ fn start() -> Result<i32> {
     } else {
         os::directory()?
     };
+    if args.iter().any(|a| a == "--mcp-stdio") {
+        mcp::stdio(dir.join("Settings.json"))?;
+        return Ok(0);
+    }
     let list = args.iter().any(|a| a == "--profiles");
     if list || args.iter().any(|a| a == "--transform") {
         return Ok(agent::run(&dir.join("Settings.json"), list));
     }
-    let show = args.iter().any(|a| a == "--show") && !args.iter().any(|a| a == "--startup");
-    desktop::run(&dir, isolated.is_some(), show)?;
-    Ok(0)
+    #[cfg(windows)]
+    {
+        let show = args.iter().any(|a| a == "--show") && !args.iter().any(|a| a == "--startup");
+        desktop::run(&dir, isolated.is_some(), show)?;
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    anyhow::bail!("Choose --profiles, --transform or --mcp-stdio. The desktop requires Windows.")
+}
+
+#[cfg(not(windows))]
+fn main() -> ExitCode {
+    match start() {
+        Ok(code) => ExitCode::from(code as u8),
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 // A startup failure can occur before a Host exists. Read only the locale
 // on this error path, without initializing or repairing the settings file.
+#[cfg(windows)]
 fn startup_is_korean() -> bool {
     #[derive(serde::Deserialize)]
     struct Language {
@@ -79,6 +127,7 @@ fn startup_is_korean() -> bool {
     }
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
     let gui = env::args_os()
         .skip(1)

@@ -3,7 +3,7 @@
     {
       "name": "apply_regex_profile",
       "title": "Apply a saved profile",
-      "description": "Run a saved cleanup by profileName. If names repeat, add groupName. Read output exactly. No save or clipboard access.",
+      "description": "Transform input using a saved profile by profileName. If names repeat, add groupName. Read output exactly. No save or clipboard access.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -93,7 +93,7 @@
     {
       "name": "test_regex_chain",
       "title": "Transform text once",
-      "description": "Transform input once using these rules in order. Returns only output. Nothing is saved.",
+      "description": "Apply a one-off transformation. Each rule sees the previous output. Read output even if empty. Nothing is saved.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -113,7 +113,7 @@
                 "regex": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Multiline pattern, e.g. [\\r\\n]+ for line breaks."
+                  "description": "Multiline pattern. Use parentheses to capture fields."
                 },
                 "replace": {
                   "type": "string",

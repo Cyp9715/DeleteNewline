@@ -134,10 +134,10 @@ impl Editor {
             }
         };
         // These are drafts. Cancelling the dialog leaves the live form untouched.
-        let name = field(name, "", false, w, cx);
+        let name = field(name, "", w, cx);
         let placeholder = self.l("Optional", "선택 사항");
         let description = cx.new(|cx| {
-            InputState::new(w, cx)
+            TextareaState::new(w, cx)
                 .auto_grow(3, 6)
                 .soft_wrap(true)
                 .placeholder(placeholder)
@@ -218,7 +218,7 @@ impl Editor {
             }
         }
         self.popup = None;
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         cx.notify();
     }
 
@@ -232,7 +232,7 @@ impl Editor {
             label: self.l("Ungroup", "그룹 해제"),
             command: json!({"op":"ungroup","group":id}),
         });
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         cx.notify();
     }
 
@@ -243,7 +243,7 @@ impl Editor {
         {
             *group_id = id;
             *choices = None;
-            w.focus(&self.root);
+            w.focus(&self.root, cx);
             cx.notify();
             return;
         }
@@ -710,7 +710,7 @@ impl Editor {
                     .on_click(cx.listener(|s, _, w, cx| {
                         if !s.selection.is_empty() {
                             s.selection = Selection::default();
-                            w.focus(&s.root);
+                            w.focus(&s.root, cx);
                             cx.notify();
                         }
                     }))
@@ -832,7 +832,7 @@ impl Editor {
                                             {
                                                 s.send(command);
                                             }
-                                            w.focus(&s.root);
+                                            w.focus(&s.root, cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -867,13 +867,18 @@ impl Editor {
                             col()
                                 .gap_1()
                                 .child(field_label(name_label))
-                                .child(text_field(name, false, cx, |x| x)),
+                                .child(text_field(name, false, cx, Input::new(name))),
                         )
                         .child(
                             col()
                                 .gap_1()
                                 .child(field_label(self.l("Description", "설명")))
-                                .child(text_field(description, false, cx, |x| x)),
+                                .child(text_field(
+                                    description,
+                                    false,
+                                    cx,
+                                    Textarea::new(description),
+                                )),
                         )
                         .when(!group, |x| {
                             x.child(
@@ -897,7 +902,7 @@ impl Editor {
                                                 {
                                                     *choices = Some(ScrollHandle::new());
                                                 }
-                                                w.focus(&s.root);
+                                                w.focus(&s.root, cx);
                                                 cx.notify();
                                             })),
                                     ),

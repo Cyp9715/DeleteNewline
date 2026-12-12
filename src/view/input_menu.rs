@@ -1,10 +1,11 @@
 use super::*;
+use gpui_base::input::{InputBaseState, InputModeKind};
 use gpui_component::{
     input::{self, RopeExt},
     menu::PopupMenu,
 };
 
-// gpui-component 0.5.1 has no Korean text menu. Use its menu and input
+// Keep our localized text menu and use the component's input
 // actions so undo, clipboard handling and keyboard bindings stay the same.
 pub(crate) struct InputMenu {
     position: Point<Pixels>,
@@ -23,13 +24,12 @@ impl InputMenu {
     }
 }
 
-pub(super) fn text_field(
-    field: &Field,
+pub(super) fn text_field<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
     read_only: bool,
     cx: &mut Cx,
-    configure: impl FnOnce(Input) -> Input,
+    input: impl IntoElement,
 ) -> Div {
-    let input = configure(Input::new(field).disabled(read_only));
     let field = field.clone();
     div()
         .w_full()
@@ -77,7 +77,7 @@ pub(super) fn text_field(
                 s.input_menu = None;
                 cx.notify();
             });
-            w.focus(&menu.focus_handle(cx));
+            w.focus(&menu.focus_handle(cx), cx);
             editor.input_menu = Some(InputMenu {
                 position,
                 menu,

@@ -11,7 +11,7 @@ mod view;
 use gpui::*;
 use gpui_component::{
     Root, Theme, ThemeMode,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
 };
 use model::{CardId, Selection};
 use protocol::{Group, Profile, Response, Rule, Sender, Settings};
@@ -25,8 +25,8 @@ struct Form {
     id: u64,
     regex_name: String,
     description: String,
-    input: Field,
-    output: Field,
+    input: Entity<TextareaState>,
+    output: Entity<TextareaState>,
     rules: Vec<(Field, Field)>,
     error: Option<String>,
 }
@@ -62,7 +62,7 @@ enum Popup {
     Metadata {
         target: CardId,
         name: Field,
-        description: Field,
+        description: Entity<TextareaState>,
         group_id: Option<String>,
         choices: Option<ScrollHandle>,
         submitting: bool,
@@ -109,40 +109,33 @@ struct Editor {
     scroll: ScrollHandle,
 }
 
-fn field(
-    value: &str,
-    placeholder: &'static str,
-    multiline: bool,
-    window: &mut Window,
-    cx: &mut Cx,
-) -> Field {
+fn field(value: &str, placeholder: &'static str, window: &mut Window, cx: &mut Cx) -> Field {
     cx.new(|cx| {
-        let state = InputState::new(window, cx).placeholder(placeholder);
-        let state = if multiline {
-            state.multi_line(true).rows(12).soft_wrap(false)
-        } else {
-            state
-        };
-        state.default_value(value.to_owned())
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(value.to_owned())
     })
 }
 
-fn editable(value: &str, multiline: bool, window: &mut Window, cx: &mut Cx) -> Field {
-    let state = field(value, "", multiline, window, cx);
-    cx.subscribe_in(&state, window, |this, _, evt, _, cx| {
+fn watch_changes<T: EventEmitter<InputEvent> + 'static>(
+    state: &Entity<T>,
+    window: &mut Window,
+    cx: &mut Cx,
+) {
+    cx.subscribe_in(state, window, |this, _, evt, _, cx| {
         if matches!(evt, InputEvent::Change) {
             this.changed(cx);
         }
     })
     .detach();
-    state
 }
 
 fn rule_fields(rule: &Rule, window: &mut Window, cx: &mut Cx) -> (Field, Field) {
-    (
-        editable(&rule.pattern, false, window, cx),
-        editable(&rule.replacement, false, window, cx),
-    )
+    let pattern = field(&rule.pattern, "", window, cx);
+    let replacement = field(&rule.replacement, "", window, cx);
+    watch_changes(&pattern, window, cx);
+    watch_changes(&replacement, window, cx);
+    (pattern, replacement)
 }
 
 impl Editor {
@@ -154,15 +147,15 @@ impl Editor {
     ) -> Self {
         platform::install_resize_frame(window);
         let root = cx.focus_handle();
-        window.focus(&root);
+        window.focus(&root, cx);
         let recorder = cx.focus_handle();
-        let port = field("", "39333", false, window, cx);
+        let port = field("", "39333", window, cx);
         cx.subscribe_in(&port, window, |s, _, e, w, cx| {
             if matches!(e, InputEvent::Blur) {
                 s.commit_port(cx);
             }
             if matches!(e, InputEvent::PressEnter { .. }) {
-                w.focus(&s.root);
+                w.focus(&s.root, cx);
             }
         })
         .detach();
@@ -296,10 +289,10 @@ impl Editor {
                 if left.is_zero() {
                     break;
                 }
-                Timer::after(left.min(Duration::from_millis(countdown::STEP_MS.into()))).await;
-                if toast.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
+                cx.background_executor()
+                    .timer(left.min(Duration::from_millis(countdown::STEP_MS.into())))
+                    .await;
+                toast.update(cx, |_, cx| cx.notify());
             }
             let _ = this.update(cx, |s, cx| {
                 if s.toast.as_ref().is_some_and(|(active, _)| *active == toast) {
@@ -403,7 +396,7 @@ impl Editor {
                 if matches!(&self.popup, Some(Popup::Metadata {target:CardId::Profile(saved), submitting:true, ..}) if id == *saved)
                 {
                     self.popup = None;
-                    w.focus(&self.root);
+                    w.focus(&self.root, cx);
                 }
             }
             Response::Saved { id, seq } => {
@@ -502,12 +495,19 @@ impl Editor {
         let Some(p) = self.profiles.iter().find(|p| p.id == id) else {
             return;
         };
+        let input = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .rows(12)
+                .soft_wrap(false)
+                .default_value(p.input.clone())
+        });
+        watch_changes(&input, w, cx);
         self.form = Some(Form {
             id,
             regex_name: p.regex_name.clone(),
             description: p.description.clone(),
-            input: editable(&p.input, true, w, cx),
-            output: field("", "", true, w, cx),
+            input,
+            output: cx.new(|cx| TextareaState::new(w, cx).rows(12).soft_wrap(false)),
             rules: p.rules.iter().map(|r| rule_fields(r, w, cx)).collect(),
             error: None,
         });
@@ -593,7 +593,7 @@ impl Editor {
         self.flush(cx);
         self.page = Page::Grid;
         self.stop_recording(w, cx);
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         // A range follows the displayed order, where a collapsed group counts
         // once and an empty group is still selectable. Ordinary clicks need no list.
         let order = if m.shift {
@@ -612,7 +612,7 @@ impl Editor {
         self.input_menu = None;
         self.flush(cx);
         self.stop_recording(w, cx);
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         self.popup = None;
         if self.page == Page::Detail && page != Page::Detail && self.saving.is_some() {
             self.after_save = Some(page);
@@ -648,7 +648,9 @@ impl Editor {
         self.seq += 1;
         self.dirty = true;
         self.debounce = Some(cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(200)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
             let _ = this.update(cx, |s, cx| s.flush(cx));
         }));
         cx.notify();
@@ -665,7 +667,7 @@ impl Editor {
         let value = |field: &Field| field.read(cx).value().to_string();
         let regex_name = f.regex_name.clone();
         let description = f.description.clone();
-        let input = value(&f.input);
+        let input = f.input.read(cx).value().to_string();
         let rules: Vec<_> = f
             .rules
             .iter()
@@ -730,13 +732,13 @@ impl Editor {
             return;
         }
         self.popup = None;
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         cx.notify();
     }
 
     fn set_shortcut(&mut self, key: u32, modifiers: u32, w: &mut Window, cx: &mut Cx) {
         self.stop_recording(w, cx);
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         // Keep any pending chain edit ahead of the hotkey change on the
         // pipe. Only show the binding that Windows actually accepted.
         self.flush(cx);
@@ -850,7 +852,7 @@ impl Editor {
             label: self.l("Delete", "삭제"),
             command: json!({"op":"delete","ids":ids,"groups":groups}),
         });
-        w.focus(&self.root);
+        w.focus(&self.root, cx);
         cx.notify();
     }
 
@@ -931,38 +933,44 @@ impl Editor {
 
 fn main() {
     let (sender, inbox) = protocol::connect();
-    Application::new().with_assets(icons::Icons).run(move |cx| {
-        gpui_component::init(cx);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let saved = platform::Placement::load();
-        let bounds = saved.as_ref().map_or_else(
-            || WindowBounds::centered(size(px(1060.), px(734.)), cx),
-            |p| p.initial_bounds(),
-        );
-        let display_id = saved.as_ref().and_then(|p| p.display(cx));
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Delete Newline".into()),
+    gpui_platform::application()
+        .with_assets(icons::Icons)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let saved = platform::Placement::load();
+            let bounds = saved.as_ref().map_or_else(
+                || WindowBounds::centered(None, size(px(1060.), px(734.)), cx),
+                |p| p.initial_bounds(),
+            );
+            let display_id = saved.as_ref().and_then(|p| p.display(cx));
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Delete Newline".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(bounds),
+                display_id,
+                window_min_size: Some(size(px(Editor::MIN_GRID_WIDTH), px(540.))),
                 ..Default::default()
-            }),
-            window_bounds: Some(bounds),
-            display_id,
-            window_min_size: Some(size(px(Editor::MIN_GRID_WIDTH), px(540.))),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
-            if let Some(saved) = &saved {
-                saved.restore(window);
-            }
-            let editor = cx.new(|cx| Editor::new(sender, inbox, window, cx));
-            cx.new(|cx| Root::new(editor, window, cx))
-        })
-        .expect("Cannot create the GPUI window");
-        cx.activate(true);
-    });
+            };
+            let opening = cx.open_window(options, move |window, cx| {
+                if let Some(saved) = &saved {
+                    saved.restore(window);
+                }
+                let editor = cx.new(|cx| Editor::new(sender, inbox, window, cx));
+                cx.new(|cx| Root::new(editor, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                // The host reports a failed editor launch to the user.
+                opening.await.expect("Could not open the GPUI window");
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
+        });
 }

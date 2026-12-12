@@ -16,7 +16,9 @@ const RETIRED_ROOTS: [&str; 2] = [r".copilot\skills", r".config\opencode\skills"
 // An arbitrary pre-existing directory or a user-edited guide is never replaced.
 fn known_guide(original: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
-    const PRIOR: [&str; 5] = [
+    const PRIOR: [&str; 7] = [
+        "05B6BF1DCCB212570E555CD5E05F085EA0386794958AC94C49EC9C12313A22D2",
+        "62215E1B388E7C1F6EBC08C770C2DE221E41FF3D271CBBAEAC4C2DF9314AF70A",
         "E7285CC2FF30487D30F25D961125B3F59867A0C6BC097EDAA00A19B1540DB578",
         // Previous guide as shipped with LF and CRLF checkouts.
         "B5A842B7721583BF93BD3D63BD925D7CCA39D368CEABCA5C2646D3E651FDD45E",
@@ -201,7 +203,7 @@ pub fn install() -> Result<()> {
 
 pub fn maintain(dir: &Path) -> Result<()> {
     let marker = dir.join("skill-v4.installed");
-    const GUIDE_VERSION: &str = "4-text-tools-shared";
+    const GUIDE_VERSION: &str = "4-patterns";
     if fs::read_to_string(&marker).as_deref().ok() == Some(GUIDE_VERSION) {
         return Ok(());
     }

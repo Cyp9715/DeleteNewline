@@ -42,7 +42,7 @@ pub(super) fn scrollbar(id: &'static str, handle: &ScrollHandle, edge: bool) -> 
     let scroll = handle.clone();
     canvas(
         move |bounds, w, cx| {
-            let track = Track::new(bounds, scroll.max_offset().height, scroll.offset().y);
+            let track = Track::new(bounds, scroll.max_offset().y, scroll.offset().y);
             if edge {
                 platform::track_thumb(w, track.map(|t| t.thumb));
             }

@@ -1,6 +1,10 @@
 use super::*;
 use gpui::prelude::FluentBuilder;
-use gpui_component::{ActiveTheme, input::Input, tooltip::Tooltip};
+use gpui_component::{
+    ActiveTheme,
+    input::{Input, Textarea},
+    tooltip::Tooltip,
+};
 
 mod forms;
 mod input_menu;
@@ -166,7 +170,7 @@ impl Render for DragScroll {
             let speed =
                 model::edge_speed((cursor.y - bounds.top()).into(), bounds.size.height.into());
             let mut offset = self.scroll.offset();
-            let y = (offset.y + px(dt * speed)).clamp(-self.scroll.max_offset().height, px(0.));
+            let y = (offset.y + px(dt * speed)).clamp(-self.scroll.max_offset().y, px(0.));
             if y != offset.y {
                 offset.y = y;
                 self.scroll.set_offset(offset);
@@ -369,7 +373,7 @@ impl Render for Toast {
                     .child(
                         label(self.text.clone(), c.ink)
                             .min_w_0()
-                            .flex_grow()
+                            .flex_grow(1.)
                             .whitespace_normal()
                             .line_clamp(5)
                             .text_ellipsis(),
@@ -429,7 +433,7 @@ impl Render for Editor {
             if self.page == Page::Settings {
                 content = content.child(self.preferences(w, c, cx));
             } else if let Some(f) = &self.form {
-                content = content.child(self.details(f, w, c, cx));
+                content = content.child(self.details(f, c, cx));
             }
             body = body.child(
                 col()

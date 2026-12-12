@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[lib]
+name = "delete_newline_core"
+
 [[bin]]
 name = "DeleteNewline"
 path = "src/main.rs"
@@ -17,6 +20,8 @@ fancy-regex = "=0.21.0"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 httparse = "1"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["ApplicationModel", "Storage_Search"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Graphics_Gdi",

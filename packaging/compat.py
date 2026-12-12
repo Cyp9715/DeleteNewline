@@ -66,7 +66,7 @@ EXAMPLES = [
 def run(exe, folder, request):
     result = subprocess.run([str(exe), "--data-dir", folder, "--transform"],
                             input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
-                            capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                            capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert result.returncode in (0, 2), result
     response = json.loads(result.stdout)
     if result.returncode:

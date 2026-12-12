@@ -3,7 +3,7 @@
     {
       "name": "apply_regex_profile",
       "title": "Apply a saved profile",
-      "description": "Use a saved cleanup on input. Pass profileName directly. Add groupName for duplicate names. Alternatively pass profileIndex with expectedRevision from get_regex_profiles. Read output even when empty. No changes are saved.",
+      "description": "Transform input using a saved profile. Pass profileName directly. Add groupName for duplicate names. Alternatively pass profileIndex with expectedRevision from get_regex_profiles. Read output even when empty. No changes are saved.",
       "inputSchema": {
         "type": "object",
         "required": [

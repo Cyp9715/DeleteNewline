@@ -1,4 +1,4 @@
-name: Windows x64 build and tests
+name: Windows packages and portable agent tests
 
 on:
   push:
@@ -16,6 +16,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  linux:
+    name: Linux engine, CLI and MCP
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the host without the Windows desktop
+        run: |
+          cargo test --locked --release -p delete-newline-host
+          cargo build --locked --release -p delete-newline-host
+          python3 packaging/compat.py target/release/DeleteNewline
+          python3 packaging/stdio_test.py target/release/DeleteNewline
+
   build:
     runs-on: windows-latest
     timeout-minutes: 35
@@ -60,6 +75,8 @@ jobs:
 
       - name: Test MCP, settings and skill installation from the MSI
         run: python packaging/smoke.py "$env:MSI_HOST"
+      - name: Verify headless MCP and the bundled guide examples
+        run: python packaging/stdio_test.py "$env:MSI_HOST"
       - name: Test regex compatibility on both packaged hosts
         run: python packaging/compat.py "$env:MSIX_HOST" --reference "$env:MSI_HOST"
 

@@ -1,8 +1,7 @@
 use anyhow::{Context, Result, ensure};
+pub use delete_newline_core::platform::{language, wide};
 use std::{
     env,
-    ffi::OsStr,
-    os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr::{null, null_mut},
 };
@@ -12,14 +11,10 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
-    Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
     Storage::Packaging::Appx::GetCurrentPackageFullName,
     System::Registry::*,
 };
 use windows_sys::core::w;
-pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain([0]).collect()
-}
 pub fn exe_dir() -> Result<PathBuf> {
     Ok(env::current_exe()?
         .parent()
@@ -42,27 +37,6 @@ pub fn directory() -> Result<PathBuf> {
             .join(r"CypSoft\DeleteNewline"),
     )
 }
-pub fn language() -> &'static str {
-    // Read the preferred UI languages without loading the WinRT
-    // globalization component on each unpackaged tray startup.
-    let mut names = [0u16; 1024];
-    let mut size = names.len() as u32;
-    let mut count = 0;
-    if unsafe {
-        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size)
-    } != 0
-    {
-        for name in names.split(|&c| c == 0).take(count as usize) {
-            match String::from_utf16_lossy(name).split('-').next() {
-                Some("ko") => return "ko-KR",
-                Some("en") => return "en-US",
-                _ => {}
-            }
-        }
-    }
-    "en-US"
-}
-
 const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: *const u16 = w!("CypSoft.DeleteNewline.GPUI");
 fn login_entry() -> Result<Option<String>> {

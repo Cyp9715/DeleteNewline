@@ -4,36 +4,16 @@ struct RuleDrag(usize);
 
 const FIELD_WIDTH: f32 = 335.;
 
-// The input paints its own text, caret and selection. Inset all three at
-// once using the cached glyph layout. Let long lines scroll normally.
-fn rule_inset(width: Pixels) -> Pixels {
-    ((px(FIELD_WIDTH - 2.) - width) * 0.5).max(px(12.))
-}
-
-// Bubble through the text control first, then stop before the row can
-// start a drag. Selecting a pattern must never move its rule.
-fn rule_input(field: &Field, color: Hsla, w: &Window, cx: &mut Cx) -> Div {
-    let font_size = cx.theme().font_size;
-    let width = match field.read(cx).text().as_str() {
-        Some("") => px(0.),
-        Some(text) if text.len() <= 512 && !text.contains(['\n', '\r']) => {
-            let mut run = w.text_style().to_run(text.len());
-            run.font = font("Consolas");
-            w.text_system()
-                .layout_line(text, font_size, &[run], None)
-                .width
-        }
-        _ => px(FIELD_WIDTH),
-    };
-    text_field(field, false, cx, |x| {
-        // The input reserves another 10 px to the right of the caret.
-        x.font_family("Consolas")
-            .text_size(font_size)
-            .text_color(color)
-            .pl(rule_inset(width))
-            .pr(px(2.))
-    })
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+// GPUI Kit aligns the text, caret and selection together. Keep selection
+// gestures inside the field so they cannot start a rule drag.
+fn rule_input(field: &Field, color: Hsla, cx: &mut Cx) -> Div {
+    let input = Input::new(field)
+        .font_family("Consolas")
+        .text_size(cx.theme().font_size)
+        .text_color(color)
+        .text_center();
+    text_field(field, false, cx, input)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn section(text: &'static str) -> Div {
@@ -87,9 +67,9 @@ impl Editor {
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.recording = !s.recording;
                         if s.recording {
-                            w.focus(&s.recorder);
+                            w.focus(&s.recorder, cx);
                         } else {
-                            w.focus(&s.root);
+                            w.focus(&s.root, cx);
                         }
                         s.record_state(w);
                         cx.notify();
@@ -115,7 +95,7 @@ impl Editor {
             .child(line(self.l("Shortcut", "단축키"), controls))
     }
 
-    pub(super) fn details(&self, f: &Form, w: &Window, c: Palette, cx: &mut Cx) -> Div {
+    pub(super) fn details(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
         let mut rules = card(c).gap(px(6.)).child(hint(
             self.l(
                 "Regular expressions are applied in order.",
@@ -154,11 +134,11 @@ impl Editor {
                             .gap(px(5.))
                             .child(line(
                                 self.l("Regular expression", "정규식 표현"),
-                                rule_input(pattern, c.ink, w, cx),
+                                rule_input(pattern, c.ink, cx),
                             ))
                             .child(line(
                                 self.l("└  Replace with", "└  치환하기"),
-                                rule_input(replacement, c.replacement, w, cx),
+                                rule_input(replacement, c.replacement, cx),
                             )),
                     )
                     .child(
@@ -218,9 +198,9 @@ impl Editor {
                 ),
                 c,
             ))
-            .child(text_field(&f.input, false, cx, |x| x.h(px(300.))))
+            .child(text_field(&f.input, false, cx, Textarea::new(&f.input).h(px(300.))))
             .child(row().justify_center().h(px(28.)).child(icon("\u{e70d}")))
-            .child(text_field(&f.output, true, cx, |x| x.h(px(300.))));
+            .child(text_field(&f.output, true, cx, Textarea::new(&f.output).readonly(true).h(px(300.))));
         col()
             .w_full()
             .max_w(px(900.))
@@ -262,7 +242,7 @@ impl Editor {
                     }
                     s.commit_port(cx);
                 }
-                w.focus(&s.root);
+                w.focus(&s.root, cx);
                 s.setting(key, json!(!on));
             }))
     }
@@ -361,11 +341,16 @@ impl Editor {
                     .flex_shrink_0()
                     .w(px(96.))
                     .min_w(px(96.))
-                    .child(text_field(&self.port, o.mcp, cx, |x| x)),
+                    .child(text_field(
+                        &self.port,
+                        o.mcp,
+                        cx,
+                        Input::new(&self.port).readonly(o.mcp),
+                    )),
             )
             .child(self.switch("McpEnabled", o.mcp, c, cx));
         let help = hint(self.l(
-            "Use Text only for cleanup, or Full access to edit profiles and settings. Turn off MCP to change the port.",
+            "Use Text only for transformations or Full access to edit profiles and settings. Turn off MCP to change the port.",
             "텍스트 변환에는 텍스트 전용 주소를, 프로필과 설정 변경에는 전체 기능 주소를 사용하세요. 포트를 바꾸려면 서버를 끄세요."), c)
             .min_w_0().whitespace_normal();
         let mcp_title = self.l("MCP server", "MCP 서버");
@@ -498,21 +483,5 @@ impl Editor {
                         c.muted,
                     )),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{FIELD_WIDTH, px, rule_inset};
-
-    #[test]
-    fn rule_inset_centers_short_values_and_allows_overflow() {
-        for width in [0., 23., 143.5, 309.] {
-            assert_eq!(
-                px(1.) + rule_inset(px(width)) + px(width / 2.),
-                px(FIELD_WIDTH / 2.)
-            );
-        }
-        assert_eq!(rule_inset(px(1000.)), px(12.));
     }
 }

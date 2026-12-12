@@ -28,6 +28,14 @@ try {
     $out.WriteLine('----- Microsoft Fluent UI · @fluentui/tokens 1.0.0-alpha.25 · MIT -----')
     $out.WriteLine('https://github.com/microsoft/fluentui/tree/6f67915833ad9ddcf03655133dd8d9c9f4806579/packages/tokens')
     $out.WriteLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FluentTokens.LICENSE')))
+    # GPUI Kit keeps its shared license at the root of the Git checkout.
+    $kit = $meta.packages | Where-Object { $_.name -eq 'gpui-component' -and $_.source -like 'git+https://github.com/longbridge/gpui-kit*' }
+    if ($kit) {
+        $kitLicense = Join-Path (Split-Path $kit.manifest_path) '..\..\LICENSE-APACHE'
+        $out.WriteLine()
+        $out.WriteLine('----- GPUI Kit · Apache-2.0 -----')
+        $out.WriteLine([IO.File]::ReadAllText($kitLicense))
+    }
     foreach($crate in $meta.packages | Sort-Object name,version) {
         if (!$crate.source) { continue }
         $out.WriteLine("`r`n----- $($crate.name) $($crate.version) · $($crate.license) -----")

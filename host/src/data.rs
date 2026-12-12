@@ -15,10 +15,6 @@ use std::{
     },
 };
 use uuid::Uuid;
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-};
 
 pub fn nullable<'de, T: Default + Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
@@ -201,7 +197,7 @@ impl Default for Settings {
             start_on_tray: false,
             top_most: false,
             theme: "Dark".into(),
-            language: crate::os::language().into(),
+            language: crate::platform::language().into(),
             mcp: true,
             mcp_unavailable: false,
             port: 39333,
@@ -530,7 +526,27 @@ impl Settings {
             return Ok((s, initialize));
         }
         let bytes = fs::read(path).context(messages::LOAD)?;
-        let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
+        Self::decode(&bytes, initialize)
+    }
+
+    // A headless MCP client can outlive the desktop. Bind each index to the
+    // actual file read for this request, even if the writer is another process.
+    pub(crate) fn snapshot(path: &Path) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let bytes = match fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).context(messages::LOAD),
+        };
+        let (mut settings, _) = Self::decode(&bytes, false)?;
+        let mut hash = [0; 16];
+        hash.copy_from_slice(&Sha256::digest(&bytes)[..16]);
+        settings.revision = Uuid::from_bytes(hash);
+        Ok(settings)
+    }
+
+    fn decode(bytes: &[u8], initialize: bool) -> Result<(Self, bool)> {
+        let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(bytes);
         let keys = setting_keys(raw).context(messages::LOAD)?;
         let mut s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
         let missing = !keys.contains("RegexCollection");
@@ -666,7 +682,7 @@ impl Settings {
         json!({"McpEnabled":self.mcp_enabled(),"McpPort":self.port,"McpEndpoint":format!("http://127.0.0.1:{}/mcp",self.port),
             "McpTextEndpoint":format!("http://127.0.0.1:{}/mcp/text",self.port),
             "Notification":self.notification,"StartOnTray":self.start_on_tray,"TopMost":self.top_most,"Theme":self.theme,
-            "Language":self.language,"StartupTaskSupported":true,"StartupTask":self.startup,
+            "Language":self.language,"StartupTaskSupported":cfg!(windows),"StartupTask":self.startup,
             "AvailableLanguages":[{"tag":"en-US","displayName":"English"},{"tag":"ko-KR","displayName":"한국어"}]})
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -684,26 +700,7 @@ impl Settings {
             w.flush()?;
             w.get_ref().sync_all()?;
             drop(w);
-            let a = crate::os::wide(temp.as_os_str());
-            let b = crate::os::wide(path.as_os_str());
-            if unsafe {
-                MoveFileExW(
-                    a.as_ptr(),
-                    b.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            } == 0
-            {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
-                    return Err(error.into());
-                }
-                // MoveFileExW can reject an open destination even when CLI
-                // readers allow FILE_SHARE_DELETE. Rust's Windows rename
-                // supports FileRenameInfoEx, keeping those readers on the
-                // old file while new opens see the fully flushed snapshot.
-                fs::rename(&temp, path)?;
-            }
+            crate::platform::replace(&temp, path)?;
             Ok(())
         })();
         if result.is_err() {
@@ -811,6 +808,7 @@ mod tests {
         assert_eq!(current.theme, "Light");
     }
 
+    #[cfg(windows)]
     #[test]
     fn save_respects_a_reader_that_denies_replacement_and_recovers_after_close() {
         use std::os::windows::fs::OpenOptionsExt;
