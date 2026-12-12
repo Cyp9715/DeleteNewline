@@ -2,39 +2,73 @@ name: Windows x64 build and tests
 
 on:
   push:
+    paths-ignore:
+      - README.md
+      - CHANGELOG.md
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   build:
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Prepare the Rust toolchain and WiX
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      PYTHONUTF8: '1'
+    defaults:
+      run:
         shell: pwsh
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
-          rustup default stable
-          dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run both test suites and build MSI and MSIX
-        shell: pwsh
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --release --locked --no-deps -- -D warnings
+      - name: Run editor and host tests
+        run: cargo test --workspace --release --locked
+
+      - name: Install WiX
+        run: dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+      - name: Build MSI and MSIX
+        run: ./packaging/Build.ps1 -SkipTests -Wix "$env:RUNNER_TEMP\wix\wix.exe" -BuildRoot "$env:RUNNER_TEMP\dn"
+
+      - name: Extract and verify both packages
         run: |
-          ./packaging/Build.ps1 -Wix "$env:RUNNER_TEMP\wix\wix.exe" -BuildRoot "$env:RUNNER_TEMP\dn"
-      - name: Test the published host in a disposable profile directory
-        shell: pwsh
-        run: |
-          $exe = Get-Item "$env:RUNNER_TEMP\dn\*\app\DeleteNewline.exe"
-          python packaging/smoke.py $exe.FullName
-          python packaging/compat.py $exe.FullName
-      - uses: actions/upload-artifact@v7
+          $app = Get-Item "$env:RUNNER_TEMP\dn\*\app"
+          $paths = ./packaging/Verify-Packages.ps1 -App $app.FullName -ExtractTo "$env:RUNNER_TEMP\extracted"
+          "MSI_HOST=$($paths.MsiHost)" >> $env:GITHUB_ENV
+          "MSIX_HOST=$($paths.MsixHost)" >> $env:GITHUB_ENV
+
+      - name: Test MCP, settings and skill installation from the MSI
+        run: python packaging/smoke.py "$env:MSI_HOST"
+      - name: Test regex compatibility on both packaged hosts
+        run: python packaging/compat.py "$env:MSIX_HOST" --reference "$env:MSI_HOST"
+
+      - name: Upload verified installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DeleteNewline-windows-x64-unsigned
           path: |
             dist/*.msi
             dist/*.msix
+          compression-level: 0
           if-no-files-found: error
