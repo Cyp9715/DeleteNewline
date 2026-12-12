@@ -73,7 +73,10 @@ impl Host {
         let bus = self.bus.clone();
         Server::start(port, move |name, args| {
             let snapshot = published.read().unwrap().clone();
-            ensure!(snapshot.mcp && snapshot.port == port, "MCP is disabled.");
+            ensure!(
+                snapshot.mcp_enabled() && snapshot.port == port,
+                "MCP is disabled."
+            );
             if agent::read_only(name) {
                 return agent::read(&snapshot, name, args);
             }
@@ -91,13 +94,14 @@ impl Host {
         })
         .context(messages::ServerPort(port))
     }
-    fn commit(&mut self, next: Settings, strict: Option<Key>) -> Result<()> {
+    fn commit(&mut self, mut next: Settings, strict: Option<Key>) -> Result<()> {
         next.validate()?;
-        let new_server = if next.mcp && self.server.as_ref().map(Server::port) != Some(next.port) {
-            Some(self.start_server(next.port, self.generation + 1)?)
-        } else {
-            None
-        };
+        let new_server =
+            if next.mcp_enabled() && self.server.as_ref().map(Server::port) != Some(next.port) {
+                Some(self.start_server(next.port, self.generation + 1)?)
+            } else {
+                None
+            };
         let startup = next.startup != self.settings.startup;
         ensure!(
             !startup || !self.isolated,
@@ -126,10 +130,11 @@ impl Host {
             }
             return Err(e);
         }
-        if !next.mcp || new_server.is_some() {
+        if !next.mcp_enabled() || new_server.is_some() {
             self.generation += 1;
             self.server = new_server;
         }
+        next.revision = uuid::Uuid::new_v4();
         self.settings = Arc::new(next);
         *self.published.write().unwrap() = self.settings.clone();
         self.window.sync(&self.settings);
@@ -145,9 +150,7 @@ impl Host {
     }
     fn state(&self, focus: Option<u64>) {
         if let Some(e) = &self.editor {
-            e.send(editor::state(&self.settings, focus, |k| {
-                self.window.failed(k)
-            }))
+            e.send_state(&self.settings, focus, |k| self.window.failed(k));
         }
     }
     fn show(&mut self, explicit: bool) -> Result<()> {
@@ -372,7 +375,7 @@ impl Host {
                         if action == 2 {
                             next.notification = !next.notification
                         } else {
-                            next.mcp = !next.mcp
+                            next.set_mcp(!next.mcp_enabled())
                         }
                         self.commit(next, None)?;
                         self.state(None);
@@ -406,13 +409,14 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     }
     if !isolated {
         // A failed skill refresh must not block hotkeys or the editor.
-        let _ = os::maintain_skill(dir);
+        let _ = crate::skills::maintain(dir);
     }
     let (tx, inbox) = mpsc::sync_channel(128);
     let bus = Bus {
         hwnd: window.hwnd as usize,
         tx,
     };
+    settings.revision = uuid::Uuid::new_v4();
     let settings = Arc::new(settings);
     let published = Arc::new(RwLock::new(settings.clone()));
     let mut host = Host {
@@ -432,17 +436,18 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     };
     host.window.sync(&host.settings);
     let icon = host.window.install_icon();
-    if host.settings.mcp {
+    if host.settings.mcp_enabled() {
         match host.start_server(host.settings.port, host.generation) {
             Ok(server) => host.server = Some(server),
             Err(e) => {
-                let mut next = (*host.settings).clone();
-                next.mcp = false;
-                host.commit(next, None)?;
-                host.notify(
-                    "Delete Newline",
-                    &messages::display(&e, host.settings.ko(), messages::REQUEST),
+                Arc::make_mut(&mut host.settings).mcp_unavailable = true;
+                *host.published.write().unwrap() = host.settings.clone();
+                let error = messages::display(&e, host.settings.ko(), messages::REQUEST);
+                let retry = host.settings.l(
+                    "MCP will retry on next launch.",
+                    "다음 실행 시 MCP 연결을 다시 시도합니다.",
                 );
+                host.notify("Delete Newline", &format!("{error} {retry}"));
             }
         }
     }

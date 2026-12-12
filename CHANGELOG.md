@@ -2,6 +2,11 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Offer three read-only text tools at `/mcp/text` alongside the full `/mcp` catalog. Search profile and group names and descriptions. Copy either URL from Settings.
+- Install the `delete-newline` skill only in `~/.agents/skills` and `~/.claude/skills`. Remove unmodified duplicate copies from the earlier preview and preserve user edits.
+- Let agents discover profiles without loading saved samples or rules, request a single profile and skip the input echo in a test. Optional revision checks reject stale reads and edits after a reorder, another save or a restart.
+- Reuse an MCP worker during bursts, release it after idle time and skip capture allocation for literal replacements. Keep the saved MCP preference when the port is temporarily unavailable at startup.
+- Share saved profiles with the editor pipe writer so repeated edits no longer copy every sample into queued updates.
 - Allow the desktop and MCP to save settings while the CLI reads an earlier snapshot. Keep the previous settings if another program blocks replacement.
 - Show the editor process as GPUI in Task Manager. Keep the window title and tray host name as Delete Newline.
 - Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and rounded Lucide icons for settings, add and MCP copy.

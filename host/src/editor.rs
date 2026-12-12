@@ -1,7 +1,7 @@
 //! Private, inherited pipes. Neither editing nor previewing uses the TCP server.
 use crate::{
     agent::{guid, number, string},
-    data::{self, Profile, Settings},
+    data::{Profile, Settings},
     desktop::{Bus, Event},
     engine,
     grid::Card,
@@ -11,7 +11,7 @@ use crate::{
     os,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -32,7 +32,7 @@ use windows_sys::Win32::{
 type Preview = (u64, Arc<Profile>, bool);
 pub struct Editor {
     pid: u32,
-    out: Sender<Value>,
+    out: Sender<Outgoing>,
     previews: Latest<Preview>,
 }
 impl Editor {
@@ -51,7 +51,7 @@ impl Editor {
         let pid = child.id();
         let input = child.stdout.take().unwrap();
         let mut output = std::io::BufWriter::new(child.stdin.take().unwrap());
-        let (out, rx) = mpsc::channel::<Value>();
+        let (out, rx) = mpsc::channel::<Outgoing>();
         thread::Builder::new()
             .name("editor writer".into())
             .spawn(move || {
@@ -82,7 +82,10 @@ impl Editor {
         })
     }
     pub fn send(&self, v: Value) {
-        let _ = self.out.send(v);
+        let _ = self.out.send(Outgoing::Event(v));
+    }
+    pub fn send_state(&self, s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) {
+        let _ = self.out.send(state_message(s, focus, failed));
     }
     pub fn activate(&self) {
         // Transfer permission only to our editor on a user-initiated open.
@@ -100,12 +103,69 @@ impl Editor {
                     Ok(text) => json!({"kind":"preview","id":id,"seq":seq,"output":text}),
                     Err(e) => json!({"kind":"preview","id":id,"seq":seq,"error":messages::display(&e,ko,messages::PREVIEW)}),
                 };
-                let _ = out.send(response);
+                let _ = out.send(Outgoing::Event(response));
             })?;
         Ok(())
     }
 }
+
+// The pipe writer can lag behind a burst of MCP edits. Keep immutable profile
+// references in the queue instead of copying each saved sample for each edit.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Outgoing {
+    Event(Value),
+    State {
+        kind: &'static str,
+        focus: Option<u64>,
+        profiles: Vec<ProfileRow>,
+        groups: Vec<Value>,
+        settings: Value,
+    },
+}
+
+struct ProfileRow {
+    profile: Arc<Profile>,
+    failed: bool,
+}
+
+impl Serialize for ProfileRow {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        #[derive(Serialize)]
+        struct Rule<'a> {
+            pattern: &'a str,
+            replacement: &'a str,
+        }
+
+        let p = &self.profile;
+        let mut row = serializer.serialize_struct("Profile", 8)?;
+        row.serialize_field("id", &p.id)?;
+        row.serialize_field("group", &p.group_id)?;
+        row.serialize_field("name", &p.regex_name)?;
+        row.serialize_field("note", &p.description)?;
+        row.serialize_field("input", &p.editor_input())?;
+        row.serialize_field("shortcut", &p.hotkey.display())?;
+        row.serialize_field("failed", &self.failed)?;
+        let rules = p
+            .rules()
+            .iter()
+            .map(|r| Rule {
+                pattern: &r.pattern,
+                replacement: &r.replacement,
+            })
+            .collect::<Vec<_>>();
+        row.serialize_field("rules", &rules)?;
+        row.end()
+    }
+}
+
+#[cfg(test)]
 pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> Value {
+    serde_json::to_value(state_message(s, focus, failed)).unwrap()
+}
+
+fn state_message(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> Outgoing {
     let mut seen = HashSet::new();
     let slots: std::collections::HashMap<_, _> = if s.groups.is_empty() {
         Default::default()
@@ -119,17 +179,33 @@ pub fn state(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> bool) -> 
             })
             .collect()
     };
-    let profiles=s.profiles.iter().map(|p|json!({
-        "id":p.id,"group":p.group_id,"name":p.regex_name,"note":p.description,
-        "input":data::normalize(&p.input_text,1),"shortcut":p.hotkey.display(),
-        "failed":failed(p.hotkey)||p.hotkey.assigned()&&!seen.insert(p.hotkey),
-        "rules":p.rules().iter().map(|r|json!({"pattern":r.pattern,"replacement":r.replacement})).collect::<Vec<_>>()
-    })).collect::<Vec<_>>();
-    json!({"kind":"state","focus":focus,"profiles":profiles,
-        "groups":s.groups.iter().map(|g|json!({"id":g.id,"name":g.name,"description":g.description,"slot":slots[&g.id]})).collect::<Vec<_>>(),
-        "settings":{"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
-            "startup":s.startup,"notify":s.notification,"mcp":s.mcp,"port":s.port}})
+    let profiles = s
+        .profiles
+        .iter()
+        .map(|p| ProfileRow {
+            profile: Arc::clone(p),
+            failed: failed(p.hotkey) || p.hotkey.assigned() && !seen.insert(p.hotkey),
+        })
+        .collect();
+    let groups = s
+        .groups
+        .iter()
+        .map(|g| {
+            json!({
+                "id":g.id,"name":g.name,"description":g.description,"slot":slots[&g.id]
+            })
+        })
+        .collect();
+    Outgoing::State {
+        kind: "state",
+        focus,
+        profiles,
+        groups,
+        settings: json!({"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
+            "startup":s.startup,"notify":s.notification,"mcp":s.mcp_enabled(),"port":s.port}),
+    }
 }
+
 fn indices(s: &Settings, a: &Value) -> Result<Vec<usize>> {
     let ids: Vec<u64> = serde_json::from_value(a["ids"].clone())?;
     ensure!(
@@ -279,6 +355,36 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_state_shares_an_immutable_profile_until_serialized() {
+        let mut s = Settings::default();
+        let mut p = Profile::new("원본");
+        p.input_text = "가\n📚".repeat(2048);
+        p.regex_chain.items.push(engine::Rule {
+            pattern: r"\s+".into(),
+            replacement: " ".into(),
+        });
+        assert!(matches!(p.editor_input(), std::borrow::Cow::Borrowed(_)));
+        s.profiles.push(Arc::new(p));
+        let queued = state_message(&s, None, |_| false);
+        assert_eq!(Arc::strong_count(&s.profiles[0]), 2);
+        let edited = Arc::make_mut(&mut s.profiles[0]);
+        edited.regex_name = "수정".into();
+        edited.input_text = "A\r\nB\rC".into();
+        let sent = serde_json::to_value(queued).unwrap();
+        let original = &sent["profiles"][0];
+        assert_eq!(original["name"], "원본");
+        assert_eq!(original["input"], "가\n📚".repeat(2048));
+        assert_eq!(
+            original["rules"],
+            json!([{"pattern":r"\s+","replacement":" "}])
+        );
+        assert_eq!(
+            state(&s, None, |_| false)["profiles"][0]["input"],
+            "A\nB\nC"
+        );
+    }
+
     #[test]
     fn metadata_round_trips_and_legacy_renames_preserve_group_descriptions() {
         let id = Uuid::new_v4();

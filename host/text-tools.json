@@ -1,0 +1,149 @@
+{
+  "tools": [
+    {
+      "name": "apply_regex_profile",
+      "title": "Apply a saved profile",
+      "description": "Run a saved cleanup by profileName. If names repeat, add groupName. Read output exactly. No save or clipboard access.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "profileName": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional group UUID. Use null for ungrouped profiles only."
+          },
+          "profileIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Global index from a profile row. Pair it with expectedRevision."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Copy revision from the latest catalog. Refresh it after a change."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "profileName"
+            ]
+          },
+          {
+            "required": [
+              "profileIndex",
+              "expectedRevision"
+            ]
+          }
+        ]
+      },
+      "annotations": {
+        "title": "Apply a saved profile",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_regex_profiles",
+      "title": "Find saved profiles",
+      "description": "Find saved profiles by name, group or purpose. Omit query to list all. Use a row’s name as profileName and groupName to resolve duplicates. Samples and rules are omitted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Optional case-insensitive substring of a profile or group name or description. Omit to list all."
+          },
+          "summary": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Find saved profiles",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "test_regex_chain",
+      "title": "Transform text once",
+      "description": "Transform input once using these rules in order. Returns only output. Nothing is saved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "chain": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "regex",
+                "replace"
+              ],
+              "properties": {
+                "regex": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Multiline pattern, e.g. [\\r\\n]+ for line breaks."
+                },
+                "replace": {
+                  "type": "string",
+                  "description": "Use \"\" to delete, $1 for a capture, $$ for a literal dollar."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "outputOnly": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "default": true
+          }
+        },
+        "required": [
+          "input",
+          "chain"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Transform text once",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

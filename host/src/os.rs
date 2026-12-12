@@ -2,9 +2,8 @@ use anyhow::{Context, Result, ensure};
 use std::{
     env,
     ffi::OsStr,
-    fs,
     os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     ptr::{null, null_mut},
 };
 use windows::{
@@ -169,116 +168,4 @@ pub fn set_startup(enabled: bool) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn skill_dir() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(env::var_os("USERPROFILE").context("Missing home directory")?)
-            .join(r".agents\skills\DeleteNewline"),
-    )
-}
-// Upgrade only the untouched guide from the previous 4.0 test installer.
-// An arbitrary pre-existing directory or a user-edited guide is never replaced.
-fn refresh_guide(source: &Path, dest: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    const PRIOR: &str = "E7285CC2FF30487D30F25D961125B3F59867A0C6BC097EDAA00A19B1540DB578";
-    let guide = dest.join("SKILL.md");
-    if !guide.is_file()
-        || guide.is_symlink()
-        || dest.is_symlink()
-        || !dest.join("Invoke-DeleteNewline.ps1").is_file()
-    {
-        return Ok(());
-    }
-    let original = fs::read(&guide)?;
-    if format!("{:X}", Sha256::digest(&original)) != PRIOR {
-        return Ok(());
-    }
-    let temp = dest.join(format!(".guide-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<()> {
-        fs::copy(source.join("SKILL.md"), &temp)?;
-        ensure!(
-            fs::read(&guide)? == original,
-            "The skill changed while the installer was running."
-        );
-        fs::rename(&temp, &guide)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
-pub fn install_files(source: &Path, dest: &Path) -> Result<()> {
-    if dest.try_exists()? {
-        return refresh_guide(source, dest);
-    }
-    let parent = dest.parent().context("Missing skill directory")?;
-    fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".DeleteNewline-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&temp)?;
-    let files = ["SKILL.md", "Invoke-DeleteNewline.ps1"];
-    let result = (|| -> Result<()> {
-        for f in files {
-            fs::copy(source.join(f), temp.join(f))?;
-        }
-        fs::rename(&temp, dest)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        for f in files {
-            let _ = fs::remove_file(temp.join(f));
-        }
-        let _ = fs::remove_dir(&temp);
-    }
-    result
-}
-pub fn install_skill() -> Result<()> {
-    let dest = skill_dir()?;
-    install_files(&exe_dir()?.join("Skill"), &dest)?;
-    ensure!(
-        dest.join("SKILL.md").is_file() && dest.join("Invoke-DeleteNewline.ps1").is_file(),
-        "An existing skill directory is incomplete. Your files were preserved."
-    );
-    Ok(())
-}
-pub fn maintain_skill(dir: &Path) -> Result<()> {
-    let marker = dir.join("skill-v4.installed");
-    if fs::read_to_string(&marker).as_deref().ok() == Some("4-rust") {
-        return Ok(());
-    }
-    // Existing guides are refreshed only when untouched. A deliberately
-    // removed skill stays removed on subsequent Store launches.
-    if !marker.try_exists()? || skill_dir()?.is_dir() {
-        install_skill()?;
-    }
-    fs::write(marker, "4-rust")?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn skill_preserves_edits() {
-        let root = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let target = root.join("target");
-        fs::create_dir(&root).unwrap();
-        assert!(install_files(&root, &target).is_err());
-        assert!(!target.exists());
-        let files = ["SKILL.md", "Invoke-DeleteNewline.ps1"];
-        for f in files {
-            fs::write(root.join(f), "version1").unwrap()
-        }
-        install_files(&root, &target).unwrap();
-        fs::write(target.join(files[0]), "edited").unwrap();
-        install_files(&root, &target).unwrap();
-        assert_eq!(fs::read_to_string(target.join(files[0])).unwrap(), "edited");
-        for f in files {
-            fs::remove_file(target.join(f)).unwrap();
-            fs::remove_file(root.join(f)).unwrap()
-        }
-        fs::remove_dir(target).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
 }

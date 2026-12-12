@@ -314,6 +314,44 @@ impl Editor {
     pub(super) fn preferences(&self, w: &Window, c: Palette, cx: &mut Cx) -> Div {
         let o = &self.settings;
         let url = format!("http://127.0.0.1:{}/mcp", o.port);
+        let endpoint = |id: &'static str, caption: &'static str, url: String, cx: &mut Cx| {
+            row()
+                .w_full()
+                .gap(px(8.))
+                .child(hint(caption, c).w(px(78.)).flex_shrink_0())
+                .child(
+                    flex()
+                        .bg(c.bg)
+                        .px_3()
+                        .py_2()
+                        .rounded(px(4.))
+                        .font_family("Consolas")
+                        .truncate()
+                        .child(url.clone()),
+                )
+                .child(
+                    action(id, c)
+                        .w(px(32.))
+                        .px_0()
+                        .child(
+                            svg()
+                                .path(icons::COPY)
+                                .size(px(18.))
+                                .text_color(c.on_primary),
+                        )
+                        .when(!o.mcp, |x| x.opacity(0.4).cursor_default())
+                        .when(o.mcp, |x| {
+                            x.on_click(cx.listener(move |s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                s.notify_user(
+                                    s.l("URL copied.", "주소를 복사했습니다."),
+                                    ToastKind::Success,
+                                    cx,
+                                );
+                            }))
+                        }),
+                )
+        };
         let narrow = crate::model::stack_mcp_controls(f32::from(w.viewport_size().width));
         let controls = row()
             .flex_shrink_0()
@@ -327,8 +365,8 @@ impl Editor {
             )
             .child(self.switch("McpEnabled", o.mcp, c, cx));
         let help = hint(self.l(
-            "Local agents can manage profiles and settings. Turn the server off to edit the port.",
-            "같은 PC의 에이전트가 프로필과 설정을 관리합니다. 포트를 바꾸려면 서버를 끄세요."), c)
+            "Use Text only for cleanup, or Full access to edit profiles and settings. Turn off MCP to change the port.",
+            "텍스트 변환에는 텍스트 전용 주소를, 프로필과 설정 변경에는 전체 기능 주소를 사용하세요. 포트를 바꾸려면 서버를 끄세요."), c)
             .min_w_0().whitespace_normal();
         let mcp_title = self.l("MCP server", "MCP 서버");
         let heading = if narrow {
@@ -434,39 +472,9 @@ impl Editor {
                 c,
             ))
             .child(
-                card(c).gap(px(12.)).child(heading).child(
-                    row()
-                        .gap(px(8.))
-                        .child(
-                            flex()
-                                .bg(c.bg)
-                                .px_3()
-                                .py_2()
-                                .rounded(px(4.))
-                                .font_family("Consolas")
-                                .truncate()
-                                .child(url.clone()),
-                        )
-                        .child(
-                            action("url", c)
-                                .w(px(32.))
-                                .px_0()
-                                .child(svg().path(icons::COPY).size(px(18.)).text_color(c.on_primary))
-                                .when(!o.mcp, |x| x.opacity(0.4).cursor_default())
-                                .when(o.mcp, |x| {
-                                    x.on_click(cx.listener(move |s, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            url.clone(),
-                                        ));
-                                        s.notify_user(
-                                            s.l("URL copied.", "주소를 복사했습니다."),
-                                            ToastKind::Success,
-                                            cx,
-                                        );
-                                    }))
-                                }),
-                        ),
-                ),
+                card(c).gap(px(10.)).child(heading)
+                    .child(endpoint("text-url", self.l("Text only", "텍스트 전용"), format!("{url}/text"), cx))
+                    .child(endpoint("url", self.l("Full access", "전체 기능"), url, cx))
             )
             .child(
                 row()

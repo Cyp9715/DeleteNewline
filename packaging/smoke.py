@@ -6,7 +6,9 @@ from contextlib import contextmanager
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -17,14 +19,19 @@ def encoded(obj):
     return json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
 
-def rpc(port, method, params):
+def rpc(port, method, params, path="/mcp", *, invalid=False, chunked=False):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        conn.request("POST", "/mcp", encoded({"jsonrpc": "2.0", "id": 1,
-                     "method": method, "params": params}), {"Content-Type": "application/json"})
+        data = encoded({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        payload = iter([data[:30], data[30:]]) if chunked else data
+        conn.request("POST", path, payload, {"Content-Type": "application/json"}, encode_chunked=chunked)
         response = conn.getresponse()
         body = json.loads(response.read())
-        assert response.status == 200 and "result" in body, body
+        assert response.status == 200, body
+        if invalid:
+            assert body["error"]["code"] == -32602, body
+            return body["error"]
+        assert "result" in body, body
         return body["result"]
     finally:
         conn.close()
@@ -102,6 +109,99 @@ def started(command, port, folder):
             raise
 
 
+def text_only(port, request, full_catalog):
+    path = "/mcp/text"
+    info = rpc(port, "initialize", {"protocolVersion": "2025-11-25"}, path)
+    assert "Read-only" in info["instructions"]
+    tools = rpc(port, "tools/list", {}, path)["tools"]
+    assert {t["name"] for t in tools} == {"apply_regex_profile", "get_regex_profiles", "test_regex_chain"}
+    assert len(tools) == 3 and all(t["annotations"]["readOnlyHint"] for t in tools)
+    for t in tools:
+        full = full_catalog[t["name"]]["inputSchema"]["properties"]
+        assert set(t["inputSchema"]["properties"]) <= set(full)
+
+    def call(name, invalid=False, chunked=False, fail=False, **args):
+        result = rpc(port, "tools/call", {"name": name, "arguments": args},
+                     path, invalid=invalid, chunked=chunked)
+        if invalid:
+            return result
+        assert bool(result.get("isError")) == fail, result
+        if not fail:
+            assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+            return result["structuredContent"]
+
+    # A client can connect without a skill and use the defaults.
+    result = call("get_regex_profiles", query="pdf")
+    assert len(result["profiles"]) == 1 and result["profiles"][0]["groupName"] == "문서"
+    assert result["profiles"][0]["index"] == 0
+    assert not call("get_regex_profiles", query="unchanged")["profiles"]
+    assert call("get_regex_profiles", query="정리") == call("get_regex_profiles", summary=True)
+    assert b"unchanged" not in encoded(result)
+    assert all(k not in result["profiles"][0] for k in ("inputText", "chain", "hotkey"))
+    assert call("apply_regex_profile", **request)["output"] == "자료 검증 📚"
+    call("apply_regex_profile", input="abc", profileName="정리", fail=True)
+    call("apply_regex_profile", invalid=True, input="abc", profileIndex=0)
+    assert call("apply_regex_profile", input="A\r\nB", profileIndex=1,
+                expectedRevision=result["revision"])["output"] == "A|B"
+    for text, regex, replace, expected in [
+        ("A 2026/12/07, B 2026-12-08", r"\b(\d{4})/(\d{2})/(\d{2})\b", "$1-$2-$3",
+         "A 2026-12-07, B 2026-12-08"),
+        ("first\r\nline\r\n\r\nnext", r"(?<![\r\n])(?:\r\n|\n|\r)(?![\r\n])", " ", "first line\r\n\r\nnext"),
+        ("한글😀", ".", "", ""),
+        ("keep this", "absent", "", "keep this"),
+    ]:
+        assert call("test_regex_chain", input=text, chain=[{"regex": regex, "replace": replace}]) == {"output": expected}
+    call("get_regex_profiles", invalid=True, summary=False)
+    call("test_regex_chain", invalid=True, input="data", chain=[{"regex": "."}])
+    call("test_regex_chain", invalid=True, input="data", chain=[{"regex": ".", "replace": ""}], outputOnly=False)
+    call("delete_regex_profile", invalid=True, index=0)
+    call("set_app_setting", invalid=True, chunked=True, key="Theme", value="Light")
+    call("upsert_regex_profile", invalid=True, index=0, comment="wrong")
+    assert call("get_regex_profiles", chunked=True)["revision"] == result["revision"]
+    print("Text endpoint: compact search, exact output, protected indices, rejected writes and chunked requests passed.")
+
+
+def skill_delivery(exe, folder):
+    source = exe.parent / "Skill"
+    if not source.is_dir():  # A standalone cargo build has no packaged assets.
+        return
+    home = folder / "isolated-user"
+    home.mkdir()
+    env = dict(os.environ, USERPROFILE=str(home), LOCALAPPDATA=str(home / "Local"))
+    paths = [home / root / "skills" / "delete-newline" for root in (".agents", ".claude")]
+    retired = [home / root / "skills" / "delete-newline" for root in (".copilot", ".config/opencode")]
+
+    def install():
+        subprocess.run([str(exe), "--install-skill"], env=env, check=True, timeout=10,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+    install()
+    assert not (home / ".copilot").exists() and not (home / ".config").exists()
+    # Recreate the four-copy preview and make sure an upgrade only retires
+    # exact duplicates, without touching other skills or user additions.
+    for dest in retired:
+        shutil.copytree(source, dest)
+        (dest.parent / "other-skill").mkdir()
+    install()
+    for dest in retired:
+        assert not dest.exists() and (dest.parent / "other-skill").is_dir()
+        shutil.copytree(source, dest)
+    (retired[0] / "SKILL.md").write_text("My guide", encoding="utf-8")
+    (retired[1] / "notes.txt").write_text("My notes", encoding="utf-8")
+    install()
+    assert (retired[0] / "SKILL.md").read_text(encoding="utf-8") == "My guide"
+    assert (retired[1] / "notes.txt").read_text(encoding="utf-8") == "My notes"
+    assert all((dest / "Invoke-DeleteNewline.ps1").is_file() for dest in retired)
+    for dest in paths:
+        for name in ("SKILL.md", "Invoke-DeleteNewline.ps1"):
+            assert (dest / name).read_bytes() == (source / name).read_bytes()
+    edited = paths[1] / "SKILL.md"
+    edited.write_text("Custom instructions", encoding="utf-8")
+    install()
+    assert edited.read_text(encoding="utf-8") == "Custom instructions"
+    print("Shared and Claude skills installed. Untouched duplicates retired and user files preserved.")
+
+
 def smoke(exe, folder):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -143,7 +243,21 @@ def smoke(exe, folder):
         assert tool("get_regex_profiles")["groups"][0]["description"] == description
         assert cli()["groups"][0]["description"] == description
         before = settings.read_bytes()
+        assert tool("get_app_settings")["McpTextEndpoint"] == f"http://127.0.0.1:{port}/mcp/text"
+        text_only(port, request, tools)
+        assert before == settings.read_bytes()
+        assert tool("get_regex_profiles", summary=True, query="pDf")["profiles"][0]["groupName"] == "문서"
         assert cli()["profiles"][0]["groupName"] == "문서"
+        catalog = tool("get_regex_profiles", summary=True)
+        revision = catalog["revision"]
+        assert revision == tool("get_regex_groups")["revision"]
+        assert [p["index"] for p in catalog["profiles"]] == [0, 1]
+        assert b"unchanged" not in encoded(catalog)
+        assert all("chain" not in p and "inputText" not in p for p in catalog["profiles"])
+        details = tool("get_regex_profiles", profileIndex=0, expectedRevision=revision)
+        assert len(details["profiles"]) == 1 and details["profiles"][0]["inputText"] == "unchanged"
+        assert tool("test_regex_chain", input="A", chain=[{"regex": "A"}], outputOnly=True) == {"output": ""}
+        assert tool("apply_regex_profile", expectedRevision=revision, **request) == cli(request)
         result = tool("apply_regex_profile", **request)
         assert result["output"] == "자료 검증 📚" and result == cli(request), result
         ambiguous = {"profileName": "정리", "input": request["input"]}
@@ -156,7 +270,29 @@ def smoke(exe, folder):
         tool("set_app_setting", fail=True, key="McpPort", value=port - 1)
         tool("assign_regex_group", fail=True, groupId=group, profileIndices=[1, 100])
         tool("test_regex_chain", fail=True, profileIndex="oops", index=0, input="a")
+        tool("test_regex_chain", fail=True, profileIndex=0, chain=[], input="a")
         assert before == settings.read_bytes(), "Failed mutations changed the profile store"
+        assert tool("get_regex_profiles", summary=True)["revision"] == revision
+        # Two agents read the same snapshot. Exactly one edit may win.
+        def guarded_edit(i):
+            return rpc(port, "tools/call", {"name": "upsert_regex_profile", "arguments": {
+                "index": 0, "comment": f"writer {i}", "expectedRevision": revision}})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(guarded_edit, range(2)))
+        assert sorted(result["isError"] for result in results) == [False, True]
+        assert "Catalog changed" in next(r for r in results if r["isError"])["content"][0]["text"]
+        fresh = tool("get_regex_profiles", summary=True)["revision"]
+        assert fresh != revision
+        assert "revision" not in json.loads(settings.read_bytes())
+        stable = settings.read_bytes()
+        tool("delete_regex_profile", fail=True, index=0, expectedRevision=revision)
+        tool("apply_regex_profile", fail=True, profileIndex=0, input="a", expectedRevision=revision)
+        tool("assign_regex_group", fail=True, profileIndices=[0], groupId=None, expectedRevision=revision)
+        tool("update_regex_chain_item", fail=True, profileIndex=0, chainIndex=0,
+             replace="x", expectedRevision=revision)
+        assert stable == settings.read_bytes()
+        print("Compact discovery, scoped reads, output-only calls and competing guarded edits passed.")
+
         def create(i):
             return tool("upsert_regex_profile", name=f"Test {i}", chain=[])["index"]
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -168,13 +304,23 @@ def smoke(exe, folder):
         tool("update_regex_chain_item", **rule, replace="$1!")
         assert tool("test_regex_chain", index=2, input="AB")["output"] == "A!"
         tool("delete_regex_chain_item", **rule)
-        for i in range(13, 1, -1):
+        # Deleting a preceding row moves another profile into the old index.
+        catalog = tool("get_regex_profiles", summary=True)
+        target = catalog["profiles"][3]["name"]
+        tool("delete_regex_profile", index=2, expectedRevision=catalog["revision"])
+        tool("apply_regex_profile", fail=True, profileIndex=3, input="X",
+             expectedRevision=catalog["revision"])
+        tool("delete_regex_profile", fail=True, index=3, expectedRevision=catalog["revision"])
+        assert tool("apply_regex_profile", profileName=target, input="X")["profileIndex"] == 2
+        for i in range(12, 1, -1):
             tool("delete_regex_profile", index=i)
         tool("set_app_setting", key="Theme", value="Light")
+        prior_session = tool("get_regex_profiles", summary=True)["revision"]
         print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
     assert cli(request)["output"] == "자료 검증 📚"
     with started(command, port, folder):
+        tool("delete_regex_profile", fail=True, expectedRevision=prior_session, index=0)
         assert tool("apply_regex_profile", **request)["output"] == "자료 검증 📚"
         assert tool("get_regex_groups")["groups"][0]["description"] == description
         assert tool("get_app_settings")["Theme"] == "Light"
@@ -213,4 +359,7 @@ if __name__ == "__main__":
     parser.add_argument("--temp", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.temp) as scratch:
-        smoke(args.exe.resolve(strict=True), Path(scratch).resolve())
+        exe = args.exe.resolve(strict=True)
+        folder = Path(scratch).resolve()
+        smoke(exe, folder)
+        skill_delivery(exe, folder)

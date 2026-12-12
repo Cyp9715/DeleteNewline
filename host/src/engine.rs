@@ -278,33 +278,52 @@ fn apply_rule(mut text: String, rule: &Rule, started: Instant) -> Result<String>
     }
     let compiled = compile(&rule.pattern)?;
     let replacement = unescape(&rule.replacement)?;
-    let parts = parts(&compiled, &replacement)?;
+    // Most cleanups replace matches with a literal or delete them. Avoid
+    // building capture storage for every match unless $ tokens need it.
+    let expand = replacement.contains('$');
+    let parts = if expand {
+        parts(&compiled, &replacement)?
+    } else {
+        Vec::new()
+    };
     let mut out = String::new();
     let (mut pos, mut last) = (0, 0);
     let mut found = false;
     loop {
         let before = Instant::now();
-        let caps = compiled.re.captures_from_pos(text.as_str(), pos)?;
+        let (matched, captures) = if expand {
+            let caps = compiled.re.captures_from_pos(text.as_str(), pos)?;
+            let matched = caps
+                .as_ref()
+                .map(|c| c.get(0).context(messages::PREVIEW))
+                .transpose()?;
+            (matched, caps)
+        } else {
+            (compiled.re.find_from_pos(text.as_str(), pos)?, None)
+        };
         ensure!(
             before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
             messages::TIMEOUT
         );
-        let Some(caps) = caps else { break };
-        let m = caps.get(0).context(messages::PREVIEW)?;
+        let Some(m) = matched else { break };
         if !found {
             out.reserve(text.len().min(1024 * 1024));
             found = true;
         }
         append(&mut out, &text[last..m.start()])?;
-        for p in &parts {
-            let add = match *p {
-                Part::Text(t) => t,
-                Part::Slot(n) => compiled.capture(&caps, n),
-                Part::Before => &text[..m.start()],
-                Part::After => &text[m.end()..],
-                Part::Whole => &text,
-            };
-            append(&mut out, add)?;
+        if let Some(caps) = captures {
+            for p in &parts {
+                let add = match *p {
+                    Part::Text(t) => t,
+                    Part::Slot(n) => compiled.capture(&caps, n),
+                    Part::Before => &text[..m.start()],
+                    Part::After => &text[m.end()..],
+                    Part::Whole => &text,
+                };
+                append(&mut out, add)?;
+            }
+        } else {
+            append(&mut out, &replacement)?;
         }
         last = m.end();
         pos = last;
@@ -374,6 +393,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn literal_replacements_keep_match_boundaries_and_unicode() {
+        for (source, pattern, expected) in [
+            ("가  나\t\t다", r"[ \t]+", "가!나!다"),
+            ("aabbcc", r"(.)\1", "!!!"),
+            ("abc ab", r"(?<=a)b(?=c)", "a!c ab"),
+            ("가😀나", r"(?=.)", "!가!😀!나"),
+            ("a\nb\n", r"^", "!a\n!b\n!"),
+            ("aab", r"(?:a|$)", "!!b!"),
+        ] {
+            assert_eq!(apply(source, pattern, "!").unwrap(), expected);
+            assert_eq!(
+                apply(source, pattern, "").unwrap(),
+                expected.replace('!', "")
+            );
+        }
+        assert_eq!(apply("a1b2", r"\d", r"\t").unwrap(), "a\tb\t");
+        assert_eq!(apply("x", "(x)", r"\x241").unwrap(), "x");
+    }
+
     #[test]
     fn empty_matches() {
         assert_eq!(apply("ab", ".*", "!").unwrap(), "!!");

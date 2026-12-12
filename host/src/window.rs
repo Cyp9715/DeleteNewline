@@ -245,7 +245,7 @@ impl Window {
             for (id, flags, text) in [
                 (1, 0, s.l("Open", "열기")),
                 (2, check(s.notification), s.l("Notifications", "알림")),
-                (3, check(s.mcp), s.l("MCP server", "MCP 서버")),
+                (3, check(s.mcp_enabled()), s.l("MCP server", "MCP 서버")),
                 (0, MF_SEPARATOR, ""),
                 (4, 0, s.l("Exit", "종료")),
             ] {

@@ -82,7 +82,10 @@ pub struct Profile {
     #[serde(default)]
     pub test_input_line_ending: Option<u8>,
 }
-pub fn normalize(text: &str, ending: u8) -> String {
+fn normalize(text: &str, ending: u8) -> String {
+    if ending == 1 && !text.contains('\r') {
+        return text.to_owned();
+    }
     let s = text.replace("\r\n", "\n").replace('\r', "\n");
     match ending {
         1 => s,
@@ -135,12 +138,19 @@ impl Profile {
             self.input_text.clone()
         }
     }
+    pub fn editor_input(&self) -> std::borrow::Cow<'_, str> {
+        if self.input_text.contains('\r') {
+            normalize(&self.input_text, 1).into()
+        } else {
+            self.input_text.as_str().into()
+        }
+    }
     pub fn set_sample(&mut self, text: &str) {
         let ending = self
             .test_input_line_ending
             .filter(|e| *e < 3)
             .unwrap_or_else(|| detect(&self.input_text, true));
-        self.input_text = if normalize(&self.input_text, 1) == text {
+        self.input_text = if self.editor_input() == text {
             self.sample()
         } else {
             normalize(text, ending)
@@ -156,6 +166,10 @@ impl Profile {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
+    // An MCP client may hold global indices across a reorder, edit or restart.
+    // This token belongs to the live snapshot only, never to imported files.
+    #[serde(skip)]
+    pub revision: Uuid,
     #[serde(rename = "RegexCollection", deserialize_with = "nullable")]
     pub profiles: Vec<Arc<Profile>>,
     #[serde(rename = "RegexGroups", deserialize_with = "nullable")]
@@ -169,6 +183,9 @@ pub struct Settings {
     pub language: String,
     #[serde(rename = "McpEnabled")]
     pub mcp: bool,
+    // Failure to bind on launch is temporary, even if other edits are saved.
+    #[serde(skip)]
+    pub mcp_unavailable: bool,
     #[serde(rename = "McpPort")]
     pub port: u16,
     #[serde(skip)]
@@ -177,6 +194,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            revision: Uuid::nil(),
             profiles: vec![],
             groups: vec![],
             notification: true,
@@ -185,6 +203,7 @@ impl Default for Settings {
             theme: "Dark".into(),
             language: crate::os::language().into(),
             mcp: true,
+            mcp_unavailable: false,
             port: 39333,
             startup: false,
         }
@@ -223,6 +242,13 @@ pub fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 impl Settings {
+    pub fn mcp_enabled(&self) -> bool {
+        self.mcp && !self.mcp_unavailable
+    }
+    pub fn set_mcp(&mut self, enabled: bool) {
+        self.mcp = enabled;
+        self.mcp_unavailable = false;
+    }
     pub fn ko(&self) -> bool {
         self.language == "ko-KR"
     }
@@ -290,9 +316,10 @@ impl Settings {
             .context(messages::PROFILE)
     }
     pub fn name(&self, id: Option<Uuid>) -> Option<&str> {
+        let id = id?;
         self.groups
             .iter()
-            .find(|g| Some(g.id) == id)
+            .find(|g| g.id == id)
             .map(|g| g.name.as_str())
     }
     pub fn group(&self, id: Uuid) -> Result<usize> {
@@ -595,12 +622,12 @@ impl Settings {
                 .map(str::to_lowercase)
         };
         match key.to_ascii_lowercase().as_str() {
-            "mcpenabled" => self.mcp = boolean()?,
+            "mcpenabled" => self.set_mcp(boolean()?),
             "mcpport" | "port" => {
                 let n: u16 = serde_json::from_value(value.clone()).context(messages::PORT)?;
                 ensure!(n > 0, messages::PORT);
                 ensure!(
-                    !self.mcp || self.port == n,
+                    !self.mcp_enabled() || self.port == n,
                     Text(
                         "Turn MCP off before changing its port.",
                         "포트를 변경하려면 먼저 MCP 서버를 끄세요."
@@ -636,7 +663,8 @@ impl Settings {
         Ok(value.clone())
     }
     pub fn settings_dto(&self) -> Value {
-        json!({"McpEnabled":self.mcp,"McpPort":self.port,"McpEndpoint":format!("http://127.0.0.1:{}/mcp",self.port),
+        json!({"McpEnabled":self.mcp_enabled(),"McpPort":self.port,"McpEndpoint":format!("http://127.0.0.1:{}/mcp",self.port),
+            "McpTextEndpoint":format!("http://127.0.0.1:{}/mcp/text",self.port),
             "Notification":self.notification,"StartOnTray":self.start_on_tray,"TopMost":self.top_most,"Theme":self.theme,
             "Language":self.language,"StartupTaskSupported":true,"StartupTask":self.startup,
             "AvailableLanguages":[{"tag":"en-US","displayName":"English"},{"tag":"ko-KR","displayName":"한국어"}]})
@@ -688,6 +716,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_mcp_start_preserves_preference_and_allows_recovery() {
+        let mut s = Settings {
+            mcp_unavailable: true,
+            ..Default::default()
+        };
+        assert!(!s.mcp_enabled());
+        s.setting("Theme", &json!("Light")).unwrap();
+        let saved = serde_json::to_value(&s).unwrap();
+        assert_eq!(saved["McpEnabled"], true);
+        assert!(
+            serde_json::from_value::<Settings>(saved)
+                .unwrap()
+                .mcp_enabled()
+        );
+        s.setting("McpPort", &json!(39001)).unwrap();
+        s.setting("McpEnabled", &json!(true)).unwrap();
+        assert!(s.mcp_enabled());
+        assert!(s.setting("McpPort", &json!(39002)).is_err());
+        s.set_mcp(false);
+        assert_eq!(serde_json::to_value(&s).unwrap()["McpEnabled"], false);
+    }
+
     #[test]
     fn missing_theme_defaults_to_dark_and_user_choices_survive_reload() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();

@@ -16,6 +16,7 @@ mod mcp;
 mod messages;
 mod os;
 mod pattern;
+mod skills;
 mod toast;
 mod window;
 use anyhow::{Context, Result, ensure};
@@ -29,7 +30,7 @@ fn start() -> Result<i32> {
         return Ok(0);
     }
     if args.iter().any(|a| a == "--install-skill") {
-        os::install_skill()?;
+        skills::install()?;
         return Ok(0);
     }
     if args.iter().any(|a| a == "--remove-login-entry") {
