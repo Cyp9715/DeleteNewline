@@ -1,6 +1,6 @@
 # Delete Newline
 
-[Microsoft Store](https://apps.microsoft.com/detail/9nc17sl0vv5s) · [Windows installer](https://github.com/Cyp9715/DeleteNewline/releases/latest) · [Agent guide](skill/DeleteNewline/SKILL.md) · [MIT license](LICENSE)
+[Microsoft Store](https://apps.microsoft.com/detail/9nc17sl0vv5s) · [Agent guide](skill/DeleteNewline/SKILL.md) · [MIT license](LICENSE)
 
 Turn a recurring text edit into a reusable regular expression profile. Run it on selected text with a keyboard shortcut, or ask an AI agent to use the same rules on a document, export, or log.
 
@@ -10,7 +10,7 @@ The Rust engine runs locally. Closing the GPUI editor leaves a small tray proces
 
 ## Try it on Windows
 
-Install the app from the Microsoft Store or download the x64 MSI from GitHub. The Store build targets Windows 11 version 24H2 or later.
+Install or update Delete Newline through the [Microsoft Store](https://apps.microsoft.com/detail/9nc17sl0vv5s) on Windows 11 version 24H2 or later.
 
 1. Open Delete Newline. On a fresh installation, **Remove line breaks** is assigned to **Alt+F1**. The other profiles in the screenshot are examples.
 2. Select a few lines of text in another app. Press **Alt+F1** and release the keys.
@@ -65,12 +65,16 @@ Read `output` on success. The Windows [PowerShell helper](skill/DeleteNewline/In
 
 ## Upgrading from WinUI 3
 
-- Updates keep your saved profiles and shortcuts. Use **Settings → Export** before switching between Store and MSI installations. **Import** can replace existing profiles.
+- Store updates keep your saved profiles and shortcuts. Use **Settings → Export** to back them up. **Import** can replace existing profiles.
 - The engine now uses Rust's `fancy-regex`. Retest important patterns, especially those relying on .NET-specific syntax or Unicode behavior.
-- For images, use the Windows 11 [Snipping Tool](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots) and select **Text actions**. Delete Newline no longer includes OCR.
+### Why we removed OCR
+
+Windows 11 already includes text recognition in [Snipping Tool](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots). We removed our own OCR feature to focus on what we built Delete Newline for — **transforming text with regular expressions**.
+
+To work with text in an image, press **Win+Shift+S**, capture the area, and choose **Text actions**. Copy the text into your editor, select it, and run a Delete Newline profile.
 
 ## Build from source
 
-For the Windows desktop, use stable Rust with the x64 MSVC toolchain, Visual Studio C++ build tools, the Windows SDK, and WiX 4. Run `cargo test --workspace --release --locked`, then `./packaging/Build.ps1` in PowerShell to build the MSI and the unsigned Store package.
+For Windows development, use stable Rust with the x64 MSVC toolchain, Visual Studio C++ build tools, and the Windows SDK. Run `cargo test --workspace --release --locked` to test the workspace and `cargo build --workspace --release --locked` to build the desktop app.
 
 For the engine, CLI, and stdio MCP server on Linux, run `cargo build --release --locked -p delete-newline-host`.
