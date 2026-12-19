@@ -3,11 +3,29 @@ use super::*;
 struct RuleDrag(usize);
 
 const FIELD_WIDTH: f32 = 335.;
+const FIELD_HEIGHT: Pixels = px(30.);
+
+// Reserve the same drag border, inset and action column in both cards.
+fn control_row() -> Div {
+    row()
+        .gap(px(10.))
+        .px(px(7.))
+        .border_2()
+        .border_color(transparent_black())
+}
+
+fn action_slot() -> Div {
+    div()
+        .size(FIELD_HEIGHT)
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
 
 // GPUI Kit aligns the text, caret and selection together. Keep selection
 // gestures inside the field so they cannot start a rule drag.
 fn rule_input(field: &Field, color: Hsla, cx: &mut Cx) -> Div {
-    let input = Input::new(field)
+    // Input::h only affects multiline fields in GPUI Kit.
+    let input = Styled::h(Input::new(field), FIELD_HEIGHT)
         .font_family("Consolas")
         .text_size(cx.theme().font_size)
         .text_color(color)
@@ -48,43 +66,47 @@ impl Editor {
             c.ink
         };
         let clear = self.l("Clear shortcut", "단축키 해제");
-        let controls = row()
-            .gap_1()
+        let record = button("record", c)
+            .track_focus(&self.recorder)
+            .w_full()
+            .h(FIELD_HEIGHT)
+            .bg(c.bg)
+            .border_1()
+            .border_color(if self.recording.is_some() {
+                c.accent
+            } else {
+                c.control_border
+            })
+            .text_color(color)
+            .child(div().truncate().child(caption.to_owned()))
+            .on_click(cx.listener(|s, _, w, cx| {
+                if s.recording.is_some() {
+                    s.stop_recording(w, cx);
+                    w.focus(&s.root, cx);
+                } else {
+                    s.recording = Some(platform::ShortcutRecorder::new(w));
+                    w.focus(&s.recorder, cx);
+                    s.record_state(w);
+                    cx.notify();
+                }
+            }));
+        let controls = control_row()
             .child(
-                button("record", c)
-                    .track_focus(&self.recorder)
+                line(self.l("Shortcut", "단축키"), record)
                     .min_w_0()
-                    .flex_1()
-                    .bg(c.bg)
-                    .border_1()
-                    .border_color(if self.recording.is_some() {
-                        c.accent
-                    } else {
-                        c.control_border
-                    })
-                    .text_color(color)
-                    .child(div().truncate().child(caption.to_owned()))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        if s.recording.is_some() {
-                            s.stop_recording(w, cx);
-                            w.focus(&s.root, cx);
-                        } else {
-                            s.recording = Some(platform::ShortcutRecorder::new(w));
-                            w.focus(&s.recorder, cx);
-                            s.record_state(w);
-                            cx.notify();
-                        }
-                    })),
+                    .flex_1(),
             )
-            .when(!key.is_empty(), |x| {
+            .child(action_slot().when(!key.is_empty(), |x| {
                 x.child(
                     small("clear-key", "\u{e711}", c)
+                        .size_full()
+                        .bg(c.hover)
                         .when(!cx.has_active_drag(), |x| {
                             x.tooltip(move |w, cx| Tooltip::new(clear).build(w, cx))
                         })
                         .on_click(cx.listener(|s, _, w, cx| s.set_shortcut(0, 0, w, cx))),
                 )
-            });
+            }));
         card(c)
             .child(hint(
                 self.l(
@@ -93,7 +115,7 @@ impl Editor {
                 ),
                 c,
             ))
-            .child(line(self.l("Shortcut", "단축키"), controls))
+            .child(controls)
     }
 
     pub(super) fn details(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
@@ -108,13 +130,10 @@ impl Editor {
             let editor = cx.entity().downgrade();
             let moving = matches!(self.dragging, Some(DragOrigin::Rule(index)) if i == index);
             rules = rules.child(
-                row()
+                control_row()
                     .id(("rule", i))
-                    .gap(px(10.))
-                    .p(px(7.))
+                    .py(px(7.))
                     .rounded(px(6.))
-                    .border_2()
-                    .border_color(transparent_black())
                     .when(moving, |x| {
                         x.border_dashed()
                             .border_color(c.drag)
@@ -143,18 +162,19 @@ impl Editor {
                             )),
                     )
                     .child(
-                        div()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(small(("remove", i), "\u{e738}", c).bg(c.hover).on_click(
-                                cx.listener(move |s, _, _, cx| {
+                        action_slot().child(
+                            small(("remove", i), "\u{e738}", c)
+                                .size_full()
+                                .bg(c.hover)
+                                .on_click(cx.listener(move |s, _, _, cx| {
                                     if let Some(f) = s.form.as_mut()
                                         && i < f.rules.len()
                                     {
                                         f.rules.remove(i);
                                         s.changed(cx);
                                     }
-                                }),
-                            )),
+                                })),
+                        ),
                     )
                     .drag_over::<RuleDrag>(move |style, drag, _, _| {
                         if drag.0 == i {

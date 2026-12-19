@@ -195,6 +195,67 @@ fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
 }
 
 #[test]
+fn shortcut_notifications_match_winui_327_in_both_languages() {
+    let mut profile = Profile::new("A & B");
+    profile.hotkey = crate::keys::Key {
+        modifiers: 2,
+        key: 112,
+    };
+    for (ko, outcome, title, detail) in [
+        (
+            true,
+            Outcome::Changed,
+            "텍스트 수정됨",
+            "단축키 'A & B' (Alt + F1)가 활성화되었습니다.",
+        ),
+        (
+            false,
+            Outcome::Changed,
+            "Text Modified",
+            "Hotkey 'A & B' (Alt + F1) has been activated.",
+        ),
+        (
+            true,
+            Outcome::Unchanged,
+            "텍스트 변경되지 않음",
+            "복사된 텍스트에 대해 일치하는 규칙을 찾지 못했습니다. 텍스트가 클립보드에 그대로 복사됩니다.",
+        ),
+        (
+            false,
+            Outcome::Unchanged,
+            "Text Not Modified",
+            "No matching rules found for the copied text. The text is copied to the clipboard unchanged.",
+        ),
+        (
+            true,
+            Outcome::Failed,
+            "텍스트 변환 실패",
+            "규칙이 올바르지 않거나 처리 시간이 초과되었습니다. 복사한 원문은 그대로 유지됩니다.",
+        ),
+        (
+            false,
+            Outcome::Failed,
+            "Text transformation failed",
+            "A rule is invalid or took too long. Your copied text has been kept unchanged.",
+        ),
+    ] {
+        assert_eq!(outcome.title(ko), title);
+        assert_eq!(outcome.detail(&profile, ko), detail);
+    }
+    for name in ["", "  \t"] {
+        profile.regex_name = name.into();
+        assert_eq!(
+            Outcome::Changed.detail(&profile, true),
+            "단축키 'Alt + F1'가 활성화되었습니다."
+        );
+        assert_eq!(
+            Outcome::Changed.detail(&profile, false),
+            "Hotkey 'Alt + F1' has been activated."
+        );
+    }
+}
+
+#[test]
 fn every_hotkey_outcome_has_a_korean_and_an_english_toast() {
     use Outcome::*;
     for event in [

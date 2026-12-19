@@ -140,9 +140,10 @@ impl Host {
             && let Some((p, outcome)) = notice
         {
             // Delivery is best effort. The transformation has already finished.
+            let ko = self.settings.ko();
             let _ = Notice::Shortcut {
-                title: outcome.title(self.settings.ko()),
-                detail: &format!("{}  ·  {}", p.regex_name, p.hotkey.display()),
+                title: outcome.title(ko),
+                detail: &outcome.detail(&p, ko),
             }
             .show();
         }

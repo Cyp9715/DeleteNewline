@@ -6,10 +6,12 @@ use crate::{
     editor_process::Editor,
     engine,
     latest::Latest,
+    messages::Text,
     selection::{Selection, Target},
 };
 use serde_json::json;
 use std::{
+    borrow::Cow,
     ptr::null_mut,
     sync::{
         Arc,
@@ -48,9 +50,9 @@ pub enum Outcome {
 impl Outcome {
     pub fn title(self, ko: bool) -> &'static str {
         let (en, kr) = match self {
-            Self::Changed => ("Text transformed", "텍스트를 변환했습니다"),
-            Self::Unchanged => ("Copied without changes", "변경 없이 복사했습니다"),
-            Self::Failed => ("Rule failed", "규칙 실행 실패"),
+            Self::Changed => ("Text Modified", "텍스트 수정됨"),
+            Self::Unchanged => ("Text Not Modified", "텍스트 변경되지 않음"),
+            Self::Failed => ("Text transformation failed", "텍스트 변환 실패"),
             Self::Empty => ("Select some text first", "먼저 텍스트를 선택하세요"),
             Self::Unavailable => (
                 "Cannot read this selection",
@@ -71,6 +73,36 @@ impl Outcome {
             Self::WriteFailed => ("Could not copy the result", "결과를 복사하지 못했습니다"),
         };
         if ko { kr } else { en }
+    }
+
+    pub fn detail(self, profile: &Profile, ko: bool) -> Cow<'static, str> {
+        // Match the WinUI 3.2.7 system notifications, including unnamed profiles.
+        match self {
+            Self::Changed => {
+                let name = &profile.regex_name;
+                let key = profile.hotkey.display();
+                match (ko, name.trim().is_empty()) {
+                    (true, false) => format!("단축키 '{name}' ({key})가 활성화되었습니다."),
+                    (true, true) => format!("단축키 '{key}'가 활성화되었습니다."),
+                    (false, false) => format!("Hotkey '{name}' ({key}) has been activated."),
+                    (false, true) => format!("Hotkey '{key}' has been activated."),
+                }
+                .into()
+            }
+            Self::Unchanged => Text(
+                "No matching rules found for the copied text. The text is copied to the clipboard unchanged.",
+                "복사된 텍스트에 대해 일치하는 규칙을 찾지 못했습니다. 텍스트가 클립보드에 그대로 복사됩니다.",
+            )
+            .get(ko)
+            .into(),
+            Self::Failed => Text(
+                "A rule is invalid or took too long. Your copied text has been kept unchanged.",
+                "규칙이 올바르지 않거나 처리 시간이 초과되었습니다. 복사한 원문은 그대로 유지됩니다.",
+            )
+            .get(ko)
+            .into(),
+            _ => format!("{}  ·  {}", profile.regex_name, profile.hotkey.display()).into(),
+        }
     }
 }
 
