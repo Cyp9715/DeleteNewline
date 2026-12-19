@@ -69,7 +69,7 @@ Read `output` on success. The Windows [PowerShell helper](skill/DeleteNewline/In
 - The engine now uses Rust's `fancy-regex`. Retest important patterns, especially those relying on .NET-specific syntax or Unicode behavior.
 ### Why we removed OCR
 
-Windows 11 already includes text recognition in [Snipping Tool](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots). We removed our own OCR feature to focus on what we built Delete Newline for — **transforming text with regular expressions**.
+Windows 11 now includes text recognition in [Snipping Tool](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots). We removed our own OCR feature to focus on what we built Delete Newline for — **transforming text with regular expressions**.
 
 To work with text in an image, press **Win+Shift+S**, capture the area, and choose **Text actions**. Copy the text into your editor, select it, and run a Delete Newline profile.
 
