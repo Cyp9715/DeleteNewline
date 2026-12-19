@@ -12,8 +12,11 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{DataExchange::*, Memory::*},
-    UI::Input::KeyboardAndMouse::*,
+    System::{DataExchange::*, Memory::*, SystemInformation::GetTickCount},
+    UI::{
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    },
 };
 
 const UNICODE: u32 = 13;
@@ -21,22 +24,23 @@ const WAIT: Duration = Duration::from_secs(2);
 fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
-fn keyboard(vk: u16, up: bool) -> INPUT {
-    let extended = matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN);
-    let flags =
-        if up { KEYEVENTF_KEYUP } else { 0 } | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: flags,
-                ..Default::default()
+fn copy_batch(time: u32) -> [INPUT; 12] {
+    let keyboard = |vk: u16, up: bool| {
+        let extended = matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN);
+        let flags =
+            if up { KEYEVENTF_KEYUP } else { 0 } | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    time,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
             },
-        },
-    }
-}
-fn copy_batch() -> [INPUT; 12] {
+        }
+    };
     [
         keyboard(VK_LCONTROL, true),
         keyboard(VK_RCONTROL, true),
@@ -52,8 +56,8 @@ fn copy_batch() -> [INPUT; 12] {
         keyboard(VK_LCONTROL, true),
     ]
 }
-fn send_copy() -> bool {
-    let batch = copy_batch();
+fn send_copy(time: u32) -> bool {
+    let batch = copy_batch(time);
     unsafe {
         let sent = SendInput(
             batch.len() as u32,
@@ -227,14 +231,49 @@ pub enum Outcome {
     Unchanged,
     Failed,
 }
+fn process(window: HWND) -> Option<u32> {
+    let mut pid = 0;
+    if window.is_null() || unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0 {
+        return None;
+    }
+    Some(pid)
+}
+
+fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
+// Ctrl+C can succeed as keyboard input without ever producing a copy. A
+// sequence change alone cannot distinguish a subsequent manual copy, even
+// in the very same window. Check the input stamp only while awaiting data.
 struct Pending {
     started: Instant,
     before: u32,
+    source: HWND,
+    pid: u32,
+    sent_at: u32,
+    input_after_send: u32,
     profile: Arc<Profile>,
 }
 impl Pending {
-    fn accepts(&self, now: Instant, seq: u32) -> bool {
-        now.duration_since(self.started) < WAIT && seq != self.before
+    fn accepts(
+        &self,
+        now: Instant,
+        seq: u32,
+        foreground: HWND,
+        owner: Option<u32>,
+        input: Option<u32>,
+    ) -> bool {
+        now.duration_since(self.started) < WAIT
+            && seq != self.before
+            && foreground == self.source
+            // Apps can use a hidden clipboard window in their own process.
+            && owner == Some(self.pid)
+            && input.is_some_and(|t| t == self.input_after_send || t == self.sent_at)
     }
 }
 pub struct Clipboard {
@@ -256,13 +295,26 @@ impl Clipboard {
     }
     pub fn copy(&mut self, profile: Arc<Profile>) {
         self.clear();
-        let pending = Pending {
-            started: Instant::now(),
-            before: sequence(),
-            profile,
-        };
-        if send_copy() {
-            self.pending = Some(pending);
+        let source = unsafe { GetForegroundWindow() };
+        let Some(pid) = process(source) else { return };
+        let started = Instant::now();
+        let before = sequence();
+        // SendInput can return before Windows processes the batch. Use a
+        // single real tick for all its events so a late update from our
+        // own Ctrl+C isn't mistaken for a new user action.
+        let sent_at = unsafe { GetTickCount() }.max(1);
+        if send_copy(sent_at)
+            && let Some(input_after_send) = last_input()
+        {
+            self.pending = Some(Pending {
+                started,
+                before,
+                source,
+                pid,
+                sent_at,
+                input_after_send,
+                profile,
+            });
         }
     }
     pub fn changed(
@@ -278,7 +330,13 @@ impl Clipboard {
             return Ok(());
         }
         let p = self.pending.take().unwrap();
-        if !p.accepts(Instant::now(), initial) {
+        if !p.accepts(
+            Instant::now(),
+            initial,
+            unsafe { GetForegroundWindow() },
+            process(unsafe { GetClipboardOwner() }),
+            last_input(),
+        ) {
             return Ok(());
         }
         let job = Job {
@@ -326,16 +384,34 @@ mod tests {
         let p = Pending {
             started: now,
             before: 7,
+            source: std::ptr::without_provenance_mut(1),
+            pid: 12,
+            sent_at: 300,
+            input_after_send: 284,
             profile: Arc::new(Profile::new("test")),
         };
-        assert!(!p.accepts(now, 7));
-        assert!(p.accepts(now, 8));
-        assert!(!p.accepts(now + WAIT, 8));
+        let owner = Some(p.pid);
+        let stamp = Some(p.input_after_send);
+        assert!(!p.accepts(now, 7, p.source, owner, stamp));
+        assert!(p.accepts(now, 8, p.source, owner, stamp));
+        assert!(!p.accepts(now + WAIT, 8, p.source, owner, stamp));
+        let later = now + Duration::from_millis(300);
+        // No selection, then the user copies something else in the same app.
+        assert!(!p.accepts(later, 8, p.source, owner, Some(600)));
+        // A slow application is fine if nothing else happened in the meantime.
+        assert!(p.accepts(later, 8, p.source, owner, stamp));
+        assert!(p.accepts(later, 8, p.source, owner, Some(p.sent_at)));
+        assert!(!p.accepts(later, 8, null_mut(), owner, stamp));
+        assert!(!p.accepts(later, 8, p.source, Some(42), stamp));
+        assert!(!p.accepts(later, 8, p.source, None, stamp));
+        assert!(!p.accepts(later, 8, p.source, owner, None));
+        assert!(!p.accepts(later, 8, p.source, owner, Some(0)));
     }
     #[test]
     fn copy_input_sequence_without_injection() {
-        let b = copy_batch();
+        let b = copy_batch(125);
         unsafe {
+            assert!(b.iter().all(|event| event.Anonymous.ki.time == 125));
             for key in &b[..8] {
                 assert_ne!(key.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0)
             }
