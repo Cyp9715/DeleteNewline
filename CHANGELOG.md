@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.1 — 2026-12-19
+
+- Supply transparent taskbar icons for both Windows themes in the Store package.
+- Join Unicode line and paragraph breaks with **Alt+F1**. Update the original, unmodified 4.0.0 preset once and preserve custom rules and deleted presets.
+
 ## 4.0.0 — 2026-12-19
 
 - Set up **Remove line breaks** on **Alt+F1** for new Windows users. Preserve existing settings, including empty or missing profile lists.

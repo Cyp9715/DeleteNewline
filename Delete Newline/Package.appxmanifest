@@ -12,7 +12,7 @@
 
   <Identity
     Publisher="CN=0EB9F685-7CC3-4B9F-8F3E-BA45BA39030A"
-    Version="4.0.0.0"  ProcessorArchitecture="x64" Name="62164CypSoft.DeleteNewline"/>
+    Version="4.0.1.0"  ProcessorArchitecture="x64" Name="62164CypSoft.DeleteNewline"/>
 
   <Properties>
     <DisplayName>Delete Newline</DisplayName>

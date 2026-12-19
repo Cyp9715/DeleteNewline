@@ -47,10 +47,36 @@ if ((Get-FileHash -LiteralPath "$msixDir\AppxManifest.xml").Hash -ne $manifest.H
     throw 'Unexpected Store manifest in the MSIX.'
 }
 
+# PNGs alone are insufficient. The shell resolves the manifest logo through
+# resources.pri, with separate target sizes for the default and both themes.
+$makePri = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makepri.exe" |
+    Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+if (!$makePri) { throw 'Windows SDK MakePri is required.' }
+& $makePri.FullName dump /if "$msixDir\resources.pri" /of "$root\resources.xml" /dt detailed | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "MakePri dump failed ($LASTEXITCODE)." }
+$package = ([xml](Get-Content -LiteralPath "$msixDir\AppxManifest.xml" -Raw)).Package
+$logo = $package.Applications.Application.VisualElements.Square44x44Logo.Replace('\','/')
+$uri = "ms-resource://$($package.Identity.Name)/Files/$logo"
+$pri = [xml](Get-Content -LiteralPath "$root\resources.xml" -Raw)
+foreach ($size in 16, 24, 32, 48, 256) {
+    foreach ($form in '', 'UNPLATED', 'LIGHTUNPLATED') {
+        $query = "//NamedResource[@uri='$uri']/Candidate" +
+            "[QualifierSet/Qualifier[@name='TargetSize']/@value='$size']" +
+            "[string(QualifierSet/Qualifier[@name='AlternateForm']/@value)='$form']"
+        $icons = $pri.SelectNodes($query)
+        if ($icons.Count -ne 1) { throw "Expected one indexed $size px '$form' icon for $uri." }
+        $file = $icons[0].Value
+        $expected = (Get-FileHash -LiteralPath "$PSScriptRoot\..\Delete Newline\$file").Hash
+        if ((Get-FileHash -LiteralPath "$msixDir\$file").Hash -ne $expected) {
+            throw "Unexpected Store icon in the MSIX at $file."
+        }
+    }
+}
+
 # The offline helper must also work when the UI and MCP server are closed.
 $chain = @(@{ regex = '[\r\n]+'; replace = ' ' })
 $outputText = & "$msiApp\Skill\Invoke-DeleteNewline.ps1" -Executable $hosts[0].FullName -Text ("한" + [Environment]::NewLine + "글") -Chain $chain
 if ($outputText -cne '한 글') { throw 'The packaged skill failed the offline transformation.' }
 
-Write-Host "Verified $base, $($payload.Count) shared files, the Store manifest and the offline skill."
+Write-Host "Verified $base, $($payload.Count) shared files, the Store manifest and indexed icons, and the offline skill."
 [pscustomobject]@{ MsiHost = $hosts[0].FullName; MsixHost = "$msixDir\DeleteNewline.exe" }

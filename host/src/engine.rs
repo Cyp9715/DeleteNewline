@@ -30,6 +30,8 @@ pub struct Rule {
     pub replacement: String,
 }
 
+pub(crate) const LINE_BREAKS: &str = r"\R+";
+pub(crate) const CR_LF: &str = r"[\r\n]+";
 const MAX_RESULT: usize = 64 * 1024 * 1024;
 const MATCH_BUDGET: Duration = Duration::from_millis(250);
 const CHAIN_BUDGET: Duration = Duration::from_secs(2);
@@ -248,27 +250,41 @@ pub fn transform(mut text: String, rules: &[Rule]) -> Result<String> {
 }
 
 fn apply_rule(mut text: String, rule: &Rule, started: Instant) -> Result<String> {
-    // The built-in profile needs no regex VM, scratch captures or
-    // second buffer. Each CR/LF run contracts to one ASCII space.
-    if rule.pattern == r"[\r\n]+" && matches!(rule.replacement.as_str(), "" | " ") {
+    // Compact runs in place. Only \R includes VT, FF, NEL, LS and PS.
+    let unicode = rule.pattern == LINE_BREAKS;
+    if (unicode || rule.pattern == CR_LF) && matches!(rule.replacement.as_str(), "" | " ") {
         let before = Instant::now();
         let mut bytes = text.into_bytes();
-        let mut inside = false;
-        let mut matched = false;
-        bytes.retain_mut(|b| {
-            if matches!(*b, b'\r' | b'\n') {
-                let first = !inside;
-                matched = true;
-                inside = true;
-                *b = b' ';
-                first && !rule.replacement.is_empty()
-            } else {
-                inside = false;
-                true
+        let (mut read, mut written, mut start) = (0, 0, 0);
+        while read < bytes.len() {
+            let width = match &bytes[read..] {
+                [b'\r' | b'\n', ..] => 1,
+                [0x0b | 0x0c, ..] if unicode => 1,
+                [0xc2, 0x85, ..] if unicode => 2,
+                [0xe2, 0x80, 0xa8 | 0xa9, ..] if unicode => 3,
+                _ => {
+                    read += 1;
+                    continue;
+                }
+            };
+            if start != read || read == 0 {
+                bytes.copy_within(start..read, written);
+                written += read - start;
+                if !rule.replacement.is_empty() {
+                    bytes[written] = b' ';
+                    written += 1;
+                }
             }
-        });
-        ensure!(!matched || bytes.len() <= MAX_RESULT, messages::TOO_LARGE);
-        // Only single-byte ASCII code points were replaced or removed.
+            read += width;
+            start = read;
+        }
+        if start != 0 {
+            bytes.copy_within(start.., written);
+            bytes.truncate(written + read - start);
+            ensure!(bytes.len() <= MAX_RESULT, messages::TOO_LARGE);
+        }
+        // Every removed sequence is a complete UTF-8 code point. The only
+        // inserted byte is ASCII space, and writes never pass the read cursor.
         text = unsafe { String::from_utf8_unchecked(bytes) };
         ensure!(
             before.elapsed() <= MATCH_BUDGET && started.elapsed() <= CHAIN_BUDGET,
@@ -384,8 +400,20 @@ mod tests {
     }
     #[test]
     fn starter_optimization_matches_general_engine() {
-        for input in ["", "|\r가\r\n\n", "가\n\r⛵\r나", "a\r\nb\nc\rd", "안녕📚"] {
+        for input in [
+            "",
+            "|\r가\r\n\n",
+            "가\n\r⛵\r나",
+            "a\r\nb\nc\rd",
+            "안녕📚",
+            "\u{2029}\u{85}가\u{2028}나\x0b\x0c\r\n다\u{2029}",
+            " \t  \u{a0}…\u{2027}\u{202a}📚\r\u{2028}\n ",
+        ] {
             for replacement in ["", " "] {
+                assert_eq!(
+                    apply(input, LINE_BREAKS, replacement).unwrap(),
+                    apply(input, r"(?:\R)+", replacement).unwrap()
+                );
                 assert_eq!(
                     apply(input, r"[\r\n]+", replacement).unwrap(),
                     apply(input, r"(?:\r|\n)+", replacement).unwrap()

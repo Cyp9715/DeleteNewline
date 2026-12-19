@@ -27,8 +27,10 @@ try {
     }
     $target = $cargo.target_directory
     $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'makepri.exe') } |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-    if (!$sdk) { throw 'Windows SDK MakeAppx is required.' }
+    if (!$sdk) { throw 'The Windows SDK with MakeAppx and MakePri is required.' }
+    $makePri = Join-Path $sdk.DirectoryName 'makepri.exe'
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" |
@@ -78,6 +80,19 @@ try {
     foreach($asset in Get-ChildItem 'Delete Newline\Assets\*.scale-100.png'){
         Copy-Item -LiteralPath $asset.FullName -Destination (Join-Path "$store\Assets" $asset.Name.Replace('.scale-100',''))
     }
+    # Windows needs indexed target sizes and both unplated forms to show the
+    # taskbar icon without a system-colored background in light and dark mode.
+    Copy-Item -Path 'Delete Newline\Assets\Square44x44Logo.*targetsize-*.png' -Destination "$store\Assets"
+    $config = "$stage\priconfig.xml"
+    & $makePri createconfig /cf $config /dq en-US /pv 10.0.0
+    Check 'MakePri createconfig'
+    # This is a standalone MSIX. Keep all candidates in a single resource map.
+    $priConfig = [xml](Get-Content -LiteralPath $config -Raw)
+    [void]$priConfig.resources.RemoveChild($priConfig.resources.packaging)
+    $priConfig.Save($config)
+    & $makePri new /pr $store /cf $config /of "$stage\resources.pri"
+    Check 'MakePri new'
+    Copy-Item -LiteralPath "$stage\resources.pri" -Destination $store
     & $sdk.FullName pack /o /d $store /p "$Destination\$base-Store-unsigned.msix"
     Check 'MakeAppx'
     Write-Output "Published $base from $stage"

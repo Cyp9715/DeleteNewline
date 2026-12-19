@@ -54,7 +54,7 @@ def transport(port):
 
     version = rpc(port, "initialize", {"protocolVersion": "unknown"})
     assert version["protocolVersion"] == "2025-11-25"
-    assert version["serverInfo"]["version"].startswith("4.0.0")
+    assert version["serverInfo"]["version"].startswith("4.0.1")
     assert call(b"{", status=400)["error"]["code"] == -32700
     assert call(encoded({"jsonrpc": "2.0", "method": "notifications/initialized"}), status=202) is None
     call(None, status=405, method="GET")
@@ -178,9 +178,10 @@ def first_install(exe, folder):
     profiles = json.loads(saved)["RegexCollection"]
     assert len(profiles) == 1
     assert profiles[0]["Hotkey"] == {"Modifiers": 2, "Key": 112}
-    assert profiles[0]["RegexChain"]["ChainItems"] == [{"RegexExpression": r"[\r\n]+", "Replace": " "}]
-    result = json.loads(run("--transform", {"profileIndex": 0, "input": "첫째\r\n둘째\n\n셋째\r끝"}))
-    assert result["output"] == "첫째 둘째 셋째 끝"
+    assert profiles[0]["RegexChain"]["ChainItems"] == [{"RegexExpression": r"\R+", "Replace": " "}]
+    source = "첫째\r\n둘째\n\n셋째\r넷째\u2028\u2029다섯째\v\f\u0085끝  📚"
+    result = json.loads(run("--transform", {"profileIndex": 0, "input": source}))
+    assert result["output"] == "첫째 둘째 셋째 넷째 다섯째 끝  📚"
     agent_profile = encoded({"RegexCollection": [{"HotkeyName": "AI preset", "InputText": "원본"}]})
     for existing in (saved, agent_profile, b'{"RegexCollection":[]}', b'{"Notification":false}', b'{'):
         settings.write_bytes(existing)

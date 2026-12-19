@@ -1,6 +1,9 @@
 use crate::grid::Card;
 use crate::messages::{self, Formatted, Text};
-use crate::{engine::Rule, keys::Key};
+use crate::{
+    engine::{CR_LF, LINE_BREAKS, Rule},
+    keys::Key,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -167,6 +170,9 @@ impl Profile {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
+    // Missing in 4.0.0. Imports keep the receiving catalog's version.
+    #[serde(default)]
+    pub starter_version: u8,
     // An MCP client may hold global indices across a reorder, edit or restart.
     // This token belongs to the live snapshot only, never to imported files.
     #[serde(skip)]
@@ -195,6 +201,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            starter_version: 1,
             revision: Uuid::nil(),
             profiles: vec![],
             groups: vec![],
@@ -255,23 +262,52 @@ impl Settings {
     pub fn l(&self, en: &'static str, ko: &'static str) -> &'static str {
         if self.ko() { ko } else { en }
     }
+    const STARTER_LABELS: [(&str, &str); 2] = [
+        (
+            "Remove line breaks",
+            "Replace line breaks with a single space.",
+        ),
+        ("줄바꿈 정리", "줄바꿈을 공백 한 칸으로 바꿉니다."),
+    ];
+    const ALT_F1: Key = Key {
+        modifiers: 2,
+        key: 112,
+    };
     pub fn starter(&self) -> Profile {
-        let mut p = Profile::new(self.l("Remove line breaks", "줄바꿈 정리"));
-        p.description = self
-            .l(
-                "Replace line breaks with a single space.",
-                "줄바꿈을 공백 한 칸으로 바꿉니다.",
-            )
-            .into();
-        p.hotkey = Key {
-            modifiers: 2,
-            key: 112,
-        };
+        let (name, description) = Self::STARTER_LABELS[usize::from(self.ko())];
+        let mut p = Profile::new(name);
+        p.description = description.into();
+        p.hotkey = Self::ALT_F1;
         p.regex_chain.items.push(Rule {
-            pattern: r"[\r\n]+".into(),
+            pattern: LINE_BREAKS.into(),
             replacement: " ".into(),
         });
         p
+    }
+    fn upgrade_starter(&mut self) -> bool {
+        if self.starter_version != 0 {
+            return false;
+        }
+        self.starter_version = 1;
+        // 4.0.0 had no persistent profile IDs. Require a unique Alt+F1
+        // binding and the complete original preset in either language.
+        let mut bound = self
+            .profiles
+            .iter_mut()
+            .filter(|p| p.hotkey == Self::ALT_F1);
+        let (Some(p), None) = (bound.next(), bound.next()) else {
+            return false;
+        };
+        if p.group_id.is_some()
+            || !p.input_text.is_empty()
+            || p.test_input_line_ending.is_some()
+            || !Self::STARTER_LABELS.contains(&(p.regex_name.as_str(), p.description.as_str()))
+            || !matches!(p.rules(), [rule] if rule.pattern == CR_LF && rule.replacement == " ")
+        {
+            return false;
+        }
+        Arc::make_mut(p).regex_chain.items[0].pattern = LINE_BREAKS.into();
+        true
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(self.port != 0, messages::PORT);
@@ -569,12 +605,13 @@ impl Settings {
     fn decode(bytes: &[u8], initialize: bool) -> Result<(Self, bool)> {
         let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(bytes);
         let keys = setting_keys(raw).context(messages::LOAD)?;
-        let s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
+        let mut s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
         s.validate()?;
         let unknown = keys.iter().any(|k| {
             !matches!(
                 k.as_str(),
                 "RegexCollection"
+                    | "StarterVersion"
                     | "RegexGroups"
                     | "Notification"
                     | "StartOnTray"
@@ -586,7 +623,11 @@ impl Settings {
                     | "McpPort"
             )
         });
-        Ok((s, initialize && (!keys.contains("McpEnabled") || unknown)))
+        let upgraded = initialize && s.upgrade_starter();
+        Ok((
+            s,
+            upgraded || initialize && (!keys.contains("McpEnabled") || unknown),
+        ))
     }
     pub fn import(&self, path: &Path) -> Result<Self> {
         let bytes = fs::read(path)?;
@@ -767,6 +808,67 @@ mod tests {
             settings = serde_json::from_slice(&saved).unwrap();
             assert_eq!(settings.theme, choice);
         }
+    }
+
+    #[test]
+    fn only_desktop_startup_upgrades_the_unmodified_400_preset_once() {
+        for lang in ["en-US", "ko-KR"] {
+            let mut old = Settings {
+                language: lang.into(),
+                ..Settings::default()
+            };
+            let mut preset = old.starter();
+            preset.regex_chain.items[0].pattern = CR_LF.into();
+            old.profiles = vec![Arc::new(Profile::new("Other")), Arc::new(preset)];
+            old.language = if old.ko() { "en-US" } else { "ko-KR" }.into();
+            let mut json = serde_json::to_value(old).unwrap();
+            json.as_object_mut().unwrap().remove("StarterVersion");
+            let bytes = serde_json::to_vec(&json).unwrap();
+            let (reader, dirty) = Settings::decode(&bytes, false).unwrap();
+            assert!(!dirty);
+            assert_eq!(reader.profiles[1].rules()[0].pattern, CR_LF);
+            let (mut desktop, dirty) = Settings::decode(&bytes, true).unwrap();
+            assert!(dirty);
+            assert_eq!(desktop.profiles[1].rules()[0].pattern, LINE_BREAKS);
+            assert_eq!(desktop.profiles[0].regex_name, "Other");
+
+            // An explicit edit back to the previous expression must stick.
+            desktop.profiles = reader.profiles;
+            let saved = serde_json::to_vec(&desktop).unwrap();
+            let (reopened, dirty) = Settings::decode(&saved, true).unwrap();
+            assert!(!dirty);
+            assert_eq!(reopened.profiles[1].rules()[0].pattern, CR_LF);
+
+            let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+            fs::write(&file, bytes).unwrap();
+            let imported = Settings::default().import(&file).unwrap();
+            fs::remove_file(file).unwrap();
+            let saved = serde_json::to_vec(&imported).unwrap();
+            assert!(!Settings::decode(&saved, true).unwrap().1);
+        }
+    }
+
+    #[test]
+    fn starter_upgrade_leaves_edited_and_ambiguous_profiles_alone() {
+        let mut original = Settings::first_run();
+        original.starter_version = 0;
+        Arc::make_mut(&mut original.profiles[0]).regex_chain.items[0].pattern = CR_LF.into();
+        for edit in [
+            (|p: &mut Profile| p.hotkey = Key::default()) as fn(&mut Profile),
+            |p| p.regex_name.push('!'),
+            |p| p.description.clear(),
+            |p| p.group_id = Some(Uuid::new_v4()),
+            |p| p.set_sample("A\nB"),
+            |p| p.regex_chain.items[0].replacement.clear(),
+            |p| p.regex_chain.items[0].pattern = "x".into(),
+            |p| p.regex_chain.items.push(Rule::default()),
+        ] {
+            let mut s = original.clone();
+            edit(Arc::make_mut(&mut s.profiles[0]));
+            assert!(!s.upgrade_starter());
+        }
+        original.profiles.push(original.profiles[0].clone());
+        assert!(!original.upgrade_starter());
     }
 
     #[test]

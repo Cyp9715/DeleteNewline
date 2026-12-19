@@ -151,6 +151,34 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
 }
 
 #[test]
+fn starter_joins_store_paragraphs_in_selection_and_native_copy_buffers() {
+    let profile = crate::data::Settings::default().starter();
+    for gap in [
+        "\n\n",
+        "\r\n\r\n",
+        "\r",
+        "\u{85}",
+        "\u{2028}",
+        "\u{2029}",
+        "\x0b\x0c\r\n\u{2029}",
+    ] {
+        let original = format!("바로 붙여넣을 수 있습니다.{gap}기본 제공되는 delete-newline");
+        for copied in [false, true] {
+            let result = prepare(original.clone(), &profile, copied, |source| {
+                assert_eq!(source, original);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(result.status, Outcome::Changed);
+            assert_eq!(
+                value(result.text.as_ref().unwrap()),
+                "바로 붙여넣을 수 있습니다. 기본 제공되는 delete-newline"
+            );
+        }
+    }
+}
+
+#[test]
 fn transformations_preserve_unicode_and_can_copy_unchanged_or_empty_results() {
     for (input, replace, expected, outcome) in [
         ("서울\r\n부산 😀", " ", "서울 부산 😀", Outcome::Changed),
