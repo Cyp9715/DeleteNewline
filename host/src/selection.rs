@@ -1,5 +1,6 @@
 //! Read only the focused control's selection, on a short-lived MTA worker.
-//! Never synthesize Copy or read the clipboard to recover an unavailable range.
+//! An unsupported provider can defer to the app's own Copy command. An
+//! explicit refusal or a changed selection must never trigger another read.
 use crate::clipboard::Outcome;
 use windows::Win32::{
     System::Com::{
@@ -13,8 +14,8 @@ use windows::Win32::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowThreadProcessId,
+    GA_ROOT, GUI_INMENUMODE, GUI_INMOVESIZE, GUITHREADINFO, GetAncestor, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowThreadProcessId,
 };
 
 // Window handles are identity tokens only. We never dereference or own them.
@@ -38,13 +39,18 @@ impl Target {
                 || GetWindowThreadProcessId(window, &mut pid) == 0
                 || GetGUIThreadInfo(0, &mut info) == 0
                 || info.hwndActive != window
-                || info.hwndFocus.is_null()
+                || info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE) != 0
             {
                 return None;
             }
             Some(Self {
                 window: window as usize,
-                focus: info.hwndFocus as usize,
+                // Some custom-drawn windows route input to the top level.
+                focus: if info.hwndFocus.is_null() {
+                    window
+                } else {
+                    info.hwndFocus
+                } as usize,
                 pid,
             })
         }
@@ -91,14 +97,24 @@ fn focused_pattern(
     // implements TextPattern. Never search unrelated controls or other tabs.
     let walker = unsafe { automation.RawViewWalker()? };
     let mut element = focus.clone();
-    for _ in 0..8 {
+    for depth in 0..8 {
         unsafe {
-            if element.CurrentIsPassword()?.as_bool() {
+            if element
+                .CurrentIsPassword()
+                .map_err(|_| Outcome::Protected)?
+                .as_bool()
+            {
                 return Err(Outcome::Protected);
             }
             let hwnd = element.CurrentNativeWindowHandle()?.0;
             if !hwnd.is_null() && GetAncestor(hwnd, GA_ROOT) as usize != target.window {
-                return Err(Outcome::Cancelled);
+                // A custom control may be the top of its own UIA tree. Its
+                // parent is then the desktop, not another focus transition.
+                return Err(if depth == 0 {
+                    Outcome::Cancelled
+                } else {
+                    Outcome::Unavailable
+                });
             }
             if element.CurrentProcessId()? as u32 != target.pid && hwnd.is_null() {
                 return Err(Outcome::Unavailable);
@@ -119,7 +135,7 @@ fn focused_pattern(
 
 // Ask for one extra UTF-16 unit to detect truncation. Bound the amount
 // requested from an out-of-process provider, including for Select All.
-const MAX_UNITS: i32 = 32 * 1024 * 1024;
+pub(super) const MAX_UNITS: i32 = 32 * 1024 * 1024;
 impl Selection {
     pub fn read(target: Target) -> Result<(String, Self), Outcome> {
         unsafe {
@@ -164,6 +180,8 @@ impl Selection {
                     Err(Outcome::Empty) => {}
                     Err(reason) => return Err(reason),
                 }
+                // Canvas editors (including presentation software) can expose
+                // an empty proxy edit even when their renderer has a selection.
                 if focus.CurrentControlType()? != UIA_DocumentControlTypeId
                     || !focus.CurrentNativeWindowHandle()?.0.is_null()
                 {
@@ -176,7 +194,7 @@ impl Selection {
             if text.len() > MAX_UNITS as usize {
                 return Err(Outcome::TooLarge);
             }
-            let text = String::from_utf16(&text).map_err(|_| Outcome::Unavailable)?;
+            let text = String::from_utf16(&text).map_err(|_| Outcome::Cancelled)?;
             Ok((
                 text,
                 Self {

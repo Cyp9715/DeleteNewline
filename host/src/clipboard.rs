@@ -1,5 +1,6 @@
-//! A hotkey captures one profile and one source. The worker reads a selection,
-//! never the clipboard. Only the host message thread may commit a result.
+//! One hotkey, one profile, one source. Only the host message thread can
+//! publish a result. There is no persistent clipboard listener.
+mod fallback;
 use crate::{
     data::Profile,
     desktop::{Bus, Event},
@@ -224,7 +225,8 @@ struct Job {
     editor_text: Option<String>,
 }
 struct Output {
-    text: Allocation,
+    // The source app has already supplied all formats on an unchanged copy.
+    text: Option<Allocation>,
     status: Outcome,
 }
 pub struct Completion {
@@ -235,6 +237,7 @@ pub struct Completion {
 fn prepare(
     original: String,
     profile: &Profile,
+    already_copied: bool,
     confirm: impl FnOnce(&str) -> Result<(), Outcome>,
 ) -> Result<Output, Outcome> {
     if original.is_empty() {
@@ -249,24 +252,38 @@ fn prepare(
     };
     // Allocate before touching the clipboard. Failed rules, invalid strings
     // and allocation errors must not erase existing clipboard contents.
-    let text = Allocation::text(&output)?;
+    let text = if already_copied && status == Outcome::Unchanged {
+        None
+    } else {
+        Some(Allocation::text(&output)?)
+    };
     confirm(&original)?;
     Ok(Output { text, status })
 }
 
 impl Job {
-    fn run(self) -> Completion {
-        let req = self.request;
+    fn run(self, generation: &AtomicU64) -> Completion {
+        let mut req = self.request;
         let result = req.guard.validate().and_then(|()| {
             if let Some(text) = self.editor_text {
-                prepare(text, &req.profile, |_| Ok(()))
-            } else {
-                let (original, selection) = Selection::read(req.guard.target)?;
-                req.guard.validate()?;
-                prepare(original, &req.profile, |text| {
+                return prepare(text, &req.profile, false, |_| Ok(()));
+            }
+            match Selection::read(req.guard.target) {
+                Ok((original, selection)) => {
                     req.guard.validate()?;
-                    selection.confirm(text)
-                })
+                    prepare(original, &req.profile, false, |text| {
+                        req.guard.validate()?;
+                        selection.confirm(text)
+                    })
+                }
+                // Only the initial read can request Copy. Never retry a failed
+                // confirmation, protected control or multiple selection.
+                Err(reason @ (Outcome::Unavailable | Outcome::Empty)) => {
+                    let text =
+                        fallback::copy(&mut req.guard, req.profile.hotkey, generation, reason)?;
+                    prepare(text, &req.profile, true, |_| req.guard.validate())
+                }
+                Err(error) => Err(error),
             }
         });
         Completion {
@@ -366,7 +383,7 @@ impl Clipboard {
             if id != generation.load(Ordering::Acquire) {
                 return;
             }
-            let result = job.run();
+            let result = job.run(&generation);
             if id == generation.load(Ordering::Acquire) {
                 let _ = bus.post(Event::Clipboard(result));
             }
@@ -389,12 +406,16 @@ impl Clipboard {
         }
         let status = match &mut done.result {
             Err(error) => *error,
-            Ok(output) => match commit(
+            Ok(Output { text: None, status }) => guard.validate().err().unwrap_or(*status),
+            Ok(Output {
+                text: Some(text),
+                status,
+            }) => match commit(
                 || guard.validate(),
                 || Open::acquire(self.owner),
-                |lock| output.text.publish(lock),
+                |lock| text.publish(lock),
             ) {
-                Ok(()) => output.status,
+                Ok(()) => *status,
                 Err(Outcome::Busy)
                     if self.attempts < MAX_RETRIES
                         && unsafe { SetTimer(self.owner, RETRY, RETRY_MS, None) } != 0 =>

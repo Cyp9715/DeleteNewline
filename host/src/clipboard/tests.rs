@@ -124,7 +124,7 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
     c.clear();
     let a = request(c.current(), "|");
     let old = a.guard.id;
-    let old_output = prepare("first\nselection".into(), &a.profile, |_| Ok(()));
+    let old_output = prepare("first\nselection".into(), &a.profile, false, |_| Ok(()));
     c.clear();
     let latest = c.current();
     c.editor = Some(request(latest, " "));
@@ -138,8 +138,8 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
     );
     let b = c.take_editor_request(latest).unwrap();
     assert!(c.take_editor_request(latest).is_none());
-    let result = prepare("second\nselection".into(), &b.profile, |_| Ok(())).unwrap();
-    assert_eq!(value(&result.text), "second selection");
+    let result = prepare("second\nselection".into(), &b.profile, false, |_| Ok(())).unwrap();
+    assert_eq!(value(result.text.as_ref().unwrap()), "second selection");
     c.clear();
     assert!(
         c.complete(Completion {
@@ -159,29 +159,40 @@ fn transformations_preserve_unicode_and_can_copy_unchanged_or_empty_results() {
         ("\r\n", "", "", Outcome::Changed),
     ] {
         let r = request(1, replace);
-        let p = prepare(input.into(), &r.profile, |v| {
+        let p = prepare(input.into(), &r.profile, false, |v| {
             assert_eq!(v, input);
             Ok(())
         })
         .unwrap();
         assert_eq!(p.status, outcome);
-        assert_eq!(value(&p.text), expected);
+        assert_eq!(value(p.text.as_ref().unwrap()), expected);
     }
+}
+
+#[test]
+fn unchanged_native_copy_retains_the_apps_other_clipboard_formats() {
+    let r = request(1, " ");
+    let same = prepare("plain".into(), &r.profile, true, |_| Ok(())).unwrap();
+    assert_eq!(same.status, Outcome::Unchanged);
+    assert!(same.text.is_none());
+    let changed = prepare("first\r\nsecond".into(), &r.profile, true, |_| Ok(())).unwrap();
+    assert_eq!(changed.status, Outcome::Changed);
+    assert_eq!(value(changed.text.as_ref().unwrap()), "first second");
 }
 
 #[test]
 fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
     let mut p = Profile::new("Test");
     assert_eq!(
-        prepare(String::new(), &p, |_| panic!()).err(),
+        prepare(String::new(), &p, false, |_| panic!()).err(),
         Some(Outcome::Empty)
     );
     assert_eq!(
-        prepare("text".into(), &p, |_| Err(Outcome::Cancelled)).err(),
+        prepare("text".into(), &p, false, |_| Err(Outcome::Cancelled)).err(),
         Some(Outcome::Cancelled)
     );
     assert_eq!(
-        prepare("a\0b".into(), &p, |_| panic!()).err(),
+        prepare("a\0b".into(), &p, false, |_| panic!()).err(),
         Some(Outcome::WriteFailed)
     );
     p.regex_chain.items.push(Rule {
@@ -189,7 +200,7 @@ fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
         replacement: String::new(),
     });
     assert_eq!(
-        prepare("text".into(), &p, |_| panic!()).err(),
+        prepare("text".into(), &p, false, |_| panic!()).err(),
         Some(Outcome::Failed)
     );
 }
