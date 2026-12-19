@@ -210,8 +210,7 @@ impl Default for Settings {
         }
     }
 }
-// Collect only top-level keys. This distinguishes a missing collection
-// from a deliberately emptied one without retaining a second profile tree.
+// Detect duplicate and legacy settings without retaining a second profile tree.
 fn setting_keys(raw: &[u8]) -> Result<HashSet<String>> {
     use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
     struct Keys;
@@ -522,16 +521,33 @@ impl Settings {
         }
         Ok(strict)
     }
-    pub fn load(path: &Path, initialize: bool) -> Result<(Self, bool)> {
-        if !path.try_exists().context(messages::LOAD)? {
-            let mut s = Self::default();
-            if initialize {
-                s.profiles.push(Arc::new(s.starter()));
-            }
-            return Ok((s, initialize));
+    fn first_run() -> Self {
+        let mut settings = Self::default();
+        settings.profiles.push(Arc::new(settings.starter()));
+        settings
+    }
+
+    // Make the preset available to the CLI immediately after a fresh MSI
+    // install. Never replace a catalog, even if the app starts during setup.
+    #[cfg(windows)]
+    pub fn install_starter(path: &Path) -> Result<()> {
+        if !path.try_exists()? {
+            Self::first_run().save_with(path, crate::platform::publish_new)?;
         }
-        let bytes = fs::read(path).context(messages::LOAD)?;
-        Self::decode(&bytes, initialize)
+        Ok(())
+    }
+
+    pub fn load(path: &Path, initialize: bool) -> Result<(Self, bool)> {
+        match fs::read(path) {
+            Ok(bytes) => Self::decode(&bytes, initialize),
+            // Store installs initialize at first launch. A saved settings file
+            // always belongs to an existing user, even without RegexCollection.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && initialize => {
+                Ok((Self::first_run(), true))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Self::default(), false)),
+            Err(e) => Err(e).context(messages::LOAD),
+        }
     }
 
     // A headless MCP client can outlive the desktop. Bind each index to the
@@ -553,11 +569,7 @@ impl Settings {
     fn decode(bytes: &[u8], initialize: bool) -> Result<(Self, bool)> {
         let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(bytes);
         let keys = setting_keys(raw).context(messages::LOAD)?;
-        let mut s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
-        let missing = !keys.contains("RegexCollection");
-        if initialize && missing {
-            s.profiles.push(Arc::new(s.starter()));
-        }
+        let s: Self = serde_json::from_slice(raw).context(messages::LOAD)?;
         s.validate()?;
         let unknown = keys.iter().any(|k| {
             !matches!(
@@ -574,10 +586,7 @@ impl Settings {
                     | "McpPort"
             )
         });
-        Ok((
-            s,
-            initialize && (missing || !keys.contains("McpEnabled") || unknown),
-        ))
+        Ok((s, initialize && (!keys.contains("McpEnabled") || unknown)))
     }
     pub fn import(&self, path: &Path) -> Result<Self> {
         let bytes = fs::read(path)?;
@@ -691,6 +700,13 @@ impl Settings {
             "AvailableLanguages":[{"tag":"en-US","displayName":"English"},{"tag":"ko-KR","displayName":"한국어"}]})
     }
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.save_with(path, crate::platform::replace)
+    }
+    fn save_with(
+        &self,
+        path: &Path,
+        publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<()> {
         self.validate()?;
         let dir = path.parent().context("Missing settings directory")?;
         fs::create_dir_all(dir)?;
@@ -705,7 +721,7 @@ impl Settings {
             w.flush()?;
             w.get_ref().sync_all()?;
             drop(w);
-            crate::platform::replace(&temp, path)?;
+            publish(&temp, path)?;
             Ok(())
         })();
         if result.is_err() {
@@ -751,6 +767,61 @@ mod tests {
             settings = serde_json::from_slice(&saved).unwrap();
             assert_eq!(settings.theme, choice);
         }
+    }
+
+    #[test]
+    fn only_a_new_desktop_catalog_gets_the_alt_f1_preset() {
+        let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let (read_only, dirty) = Settings::load(&file, false).unwrap();
+        assert!(read_only.profiles.is_empty() && !dirty && !file.exists());
+        let (settings, dirty) = Settings::load(&file, true).unwrap();
+        assert!(dirty);
+        assert_eq!(settings.profiles.len(), 1);
+        let preset = &settings.profiles[0];
+        assert_eq!(preset.hotkey.display(), "Alt + F1");
+        assert_eq!(preset.rules().len(), 1);
+        assert_eq!(
+            crate::engine::transform("가\r\n나\n\n다\r라".into(), preset.rules()).unwrap(),
+            "가 나 다 라"
+        );
+        // Earlier settings files may omit the collection. Users can also
+        // delete every profile or keep an empty chain bound to Alt+F1.
+        for saved in [
+            r#"{"McpEnabled":true}"#,
+            r#"{"RegexCollection":[]}"#,
+            r#"{"RegexCollection":null}"#,
+        ] {
+            fs::write(&file, saved).unwrap();
+            assert!(Settings::load(&file, true).unwrap().0.profiles.is_empty());
+        }
+        fs::write(
+            &file,
+            r#"{"RegexCollection":[{"HotkeyName":"Custom","Hotkey":{"Modifiers":2,"Key":112}}]}"#,
+        )
+        .unwrap();
+        let (edited, _) = Settings::load(&file, true).unwrap();
+        assert_eq!(edited.profiles.len(), 1);
+        assert_eq!(edited.profiles[0].regex_name, "Custom");
+        assert!(edited.profiles[0].rules().is_empty());
+        fs::remove_file(file).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_cannot_replace_settings_created_during_setup() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let file = dir.join("Settings.json");
+        let settings = Settings::first_run();
+        settings
+            .save_with(&file, |temp, path| {
+                fs::write(path, b"{}")?;
+                crate::platform::publish_new(temp, path)
+            })
+            .unwrap_err();
+        Settings::install_starter(&file).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"{}");
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub struct Settings {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Response {
+    Selection {
+        request: u64,
+    },
     State {
         profiles: Vec<Profile>,
         #[serde(default)]

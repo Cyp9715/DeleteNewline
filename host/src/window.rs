@@ -20,7 +20,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
             Shell::*,
@@ -44,13 +44,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         if matches!(
             msg,
-            WM_CLOSE
-                | WM_ENDSESSION
-                | WM_POWERBROADCAST
-                | WM_CLIPBOARDUPDATE
-                | OPEN
-                | WM_HOTKEY
-                | WAKE
+            WM_CLOSE | WM_ENDSESSION | WM_POWERBROADCAST | OPEN | WM_HOTKEY | WAKE
         ) {
             PostMessageW(hwnd, RELAY, msg as usize, w as isize);
             return (msg == WM_POWERBROADCAST) as isize;
@@ -77,7 +71,6 @@ pub struct Window {
     icon: HICON,
     active: HashSet<Key>,
     suspended: bool,
-    listening: bool,
 }
 fn fill(buf: &mut [u16], text: &str) {
     let len = buf.len() - 1;
@@ -169,7 +162,6 @@ impl Window {
                 icon,
                 active: HashSet::new(),
                 suspended: false,
-                listening: false,
             }))
         }
     }
@@ -199,7 +191,6 @@ impl Window {
                     if matches!(
                         msg.message,
                         WM_HOTKEY
-                            | WM_CLIPBOARDUPDATE
                             | WM_CLOSE
                             | WM_ENDSESSION
                             | WM_POWERBROADCAST
@@ -278,22 +269,8 @@ impl Window {
             KillTimer(self.hwnd, 1);
         }
         self.release();
-        self.listen(false);
         self.sync(s);
         self.install_icon();
-    }
-    fn listen(&mut self, want: bool) {
-        if self.listening == want {
-            return;
-        }
-        unsafe {
-            if want {
-                self.listening = AddClipboardFormatListener(self.hwnd) != 0;
-            } else {
-                RemoveClipboardFormatListener(self.hwnd);
-                self.listening = false;
-            }
-        }
     }
     fn register(&mut self, key: Key) -> bool {
         if self.active.contains(&key) {
@@ -336,7 +313,6 @@ impl Window {
     pub fn sync(&mut self, s: &Settings) {
         if self.suspended {
             self.release();
-            self.listen(false);
             return;
         }
         let wanted = s
@@ -358,12 +334,9 @@ impl Window {
         for key in wanted {
             self.register(key);
         }
-        self.listen(!self.active.is_empty());
     }
     pub fn failed(&self, key: Key) -> bool {
-        key.assigned()
-            && (!key.allowed()
-                || !self.suspended && (!self.active.contains(&key) || !self.listening))
+        key.assigned() && (!key.allowed() || !self.suspended && !self.active.contains(&key))
     }
     pub fn lookup(&self, s: &Settings, id: i32) -> Option<Arc<Profile>> {
         s.profiles
@@ -375,7 +348,6 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         self.release();
-        self.listen(false);
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.data());
             DestroyWindow(self.hwnd);

@@ -79,8 +79,8 @@ def transport(port):
 
 
 @contextmanager
-def started(command, port, folder):
-    process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
+def started(command, port, folder, env):
+    process = subprocess.Popen(command, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         for _ in range(100):
             assert process.poll() is None, "The isolated host stopped before startup"
@@ -161,6 +161,34 @@ def text_only(port, request, full_catalog):
     print("Text endpoint: compact search, exact output, protected indices, rejected writes and chunked requests passed.")
 
 
+def first_install(exe, folder):
+    home = folder / "first-install"
+    local = home / "Local"
+    env = dict(os.environ, USERPROFILE=str(home), LOCALAPPDATA=str(local))
+    settings = local / "CypSoft" / "DeleteNewline" / "Settings.json"
+
+    def run(option, body=None):
+        return subprocess.run([str(exe), option], env=env, check=True, timeout=10,
+                              input=encoded(body) if body else b"", capture_output=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW).stdout
+
+    # The MSI setup action must work before the first desktop launch.
+    run("--init-settings")
+    saved = settings.read_bytes()
+    profiles = json.loads(saved)["RegexCollection"]
+    assert len(profiles) == 1
+    assert profiles[0]["Hotkey"] == {"Modifiers": 2, "Key": 112}
+    assert profiles[0]["RegexChain"]["ChainItems"] == [{"RegexExpression": r"[\r\n]+", "Replace": " "}]
+    result = json.loads(run("--transform", {"profileIndex": 0, "input": "첫째\r\n둘째\n\n셋째\r끝"}))
+    assert result["output"] == "첫째 둘째 셋째 끝"
+    agent_profile = encoded({"RegexCollection": [{"HotkeyName": "AI preset", "InputText": "원본"}]})
+    for existing in (saved, agent_profile, b'{"RegexCollection":[]}', b'{"Notification":false}', b'{'):
+        settings.write_bytes(existing)
+        run("--init-settings")
+        assert settings.read_bytes() == existing
+    print("Fresh install creates one Alt+F1 preset. Setup preserves every existing settings file.")
+
+
 def skill_delivery(exe, folder):
     source = exe.parent / "Skill"
     if not source.is_dir():  # A standalone cargo build has no packaged assets.
@@ -206,8 +234,15 @@ def smoke(exe, folder):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    settings = folder / "Settings.json"
-    command = [str(exe), "--data-dir", str(folder)]
+    # Exercise the normal installed desktop path without reading or writing the
+    # account's actual catalog or skills. Only the agent CLI accepts --data-dir.
+    home = folder / "desktop-user"
+    local = home / "AppData" / "Local"
+    env = dict(os.environ, USERPROFILE=str(home), LOCALAPPDATA=str(local))
+    data = local / "CypSoft" / "DeleteNewline"
+    data.mkdir(parents=True)
+    settings = data / "Settings.json"
+    command = [str(exe)]
     profiles = [{"HotkeyName": "정리", "Hotkey": {"Modifiers": 0, "Key": 0},
                  "RegexChain": {"ChainItems": [{"RegexExpression": r"[\r\n]+", "Replace": sep}]},
                  "InputText": "unchanged"} for sep in (" ", "|")]
@@ -221,13 +256,13 @@ def smoke(exe, folder):
 
     def cli(request=None, fail=False):
         result = subprocess.run(command + ["--profiles" if request is None else "--transform"],
-                                input=encoded(request), capture_output=True, timeout=10,
+                                env=env, input=encoded(request), capture_output=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         assert result.returncode == (2 if fail else 0), result
         return json.loads(result.stdout)
 
     request = {"profileName": "정리", "groupName": "문서", "input": "자료\r\n검증\n📚"}
-    with started(command, port, folder):
+    with started(command, port, data, env):
         transport(port)
         assert json.loads(settings.read_bytes())["McpEnabled"] is True
         assert tool("get_app_settings")["Theme"] == "Dark"
@@ -366,7 +401,7 @@ def smoke(exe, folder):
         print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
     assert cli(request)["output"] == "자료 검증 📚"
-    with started(command, port, folder):
+    with started(command, port, data, env):
         tool("delete_regex_profile", fail=True, expectedRevision=prior_session, index=0)
         restored = tool("get_regex_groups")
         assert restored["rootOrder"] == [1, workflow, group]
@@ -417,5 +452,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=args.temp) as scratch:
         exe = args.exe.resolve(strict=True)
         folder = Path(scratch).resolve()
+        first_install(exe, folder)
         smoke(exe, folder)
         skill_delivery(exe, folder)

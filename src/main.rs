@@ -309,8 +309,51 @@ impl Editor {
         cx.notify();
     }
 
+    fn focused_selection(&self, w: &Window, cx: &Cx) -> Option<SharedString> {
+        if !w.is_window_active() || self.closing {
+            return None;
+        }
+        let line = |field: &Field| {
+            field
+                .focus_handle(cx)
+                .is_focused(w)
+                .then(|| field.read(cx).selected_value())
+        };
+        let area = |field: &Entity<TextareaState>| {
+            field
+                .focus_handle(cx)
+                .is_focused(w)
+                .then(|| field.read(cx).selected_value())
+        };
+        if let Some(popup) = &self.popup {
+            return match popup {
+                Popup::Metadata {
+                    name, description, ..
+                } => line(name).or_else(|| area(description)),
+                _ => None,
+            };
+        }
+        match self.page {
+            Page::Detail => {
+                let f = self.form.as_ref()?;
+                area(&f.input).or_else(|| area(&f.output)).or_else(|| {
+                    f.rules
+                        .iter()
+                        .find_map(|(a, b)| line(a).or_else(|| line(b)))
+                })
+            }
+            Page::Settings => line(&self.port),
+            Page::Grid => None,
+        }
+    }
+
     fn receive(&mut self, event: Response, w: &mut Window, cx: &mut Cx) {
         match event {
+            Response::Selection { request } => {
+                let text = self.focused_selection(w, cx).unwrap_or_default();
+                self.send(json!({"op":"selection","request":request,"text":text.as_ref()}));
+                return;
+            }
             Response::State {
                 profiles,
                 groups,

@@ -34,6 +34,9 @@ pub struct Editor {
     previews: Latest<Preview>,
 }
 impl Editor {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
     pub fn open(bus: Bus, epoch: u64, placement: &std::path::Path, theme: &str) -> Result<Self> {
         let dir = os::exe_dir()?;
         let mut child = Command::new(dir.join("delete-newline-editor.exe"))

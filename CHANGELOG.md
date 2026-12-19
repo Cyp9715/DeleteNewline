@@ -2,6 +2,7 @@
 
 ## 4.0.0 — 2026-12-06
 
+- Set up **Remove line breaks** on **Alt+F1** for new Windows users. Preserve existing settings, including empty or missing profile lists.
 - Offer three read-only text tools at `/mcp/text` alongside the full `/mcp` catalog. Search profile and group names and descriptions. Copy either URL from Settings.
 - Install the `delete-newline` skill only in `~/.agents/skills` and `~/.claude/skills`. Remove unmodified duplicate copies from the earlier preview and preserve user edits.
 - Let agents discover profiles without loading saved samples or rules, request a single profile and skip the input echo in a test. Optional revision checks reject stale reads and edits after a reorder, another save or a restart.
@@ -12,11 +13,13 @@
 - Start with the saved theme or Dark on first launch. Use Microsoft Fluent 2 colors for the light theme, matching orange floating controls and rounded Lucide icons for settings, add and MCP copy.
 - Left-align editor section headings and field labels. Center short regex patterns and replacements, with horizontal scrolling for long values. Restore shortcut guidance, shrink group and profile headers, and allow multiple lines in descriptions.
 - Remove the outlines from the floating controls. Hide tooltips and floating captions while dragging cards or rules.
-- Localize editor and tray warnings, input menus and startup errors in English and Korean. Identify the failing rule in preview errors and wrap longer tray messages.
+- Localize editor and Windows notifications, input menus and startup errors in English and Korean. Identify the failing rule in preview errors.
 - Restore the 3.2.7 profile card layout, including descriptions and gray or red shortcuts.
 - Assign or clear shortcuts directly above the regex chain. Keep group selection in the name and description dialog. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
 - Mark dragged cards with a dashed orange outline. Widen both reorder zones and keep the orange insertion line between cards. Fade orange from the line to just past the center of the destination card. Outline the whole destination for grouping. Remove a group when its last member leaves. Keep Ungroup in the group context menu.
-- Replace notification balloons and native confirmation prompts with themed popups. Notifications count down for five seconds and fade over the last two. Confirmations wait for a choice.
+- Use Windows notifications for shortcut results and host warnings. Keep validation, recovery and confirmation controls in the editor.
+- Read the selected text through Windows UI Automation or the editor. Cancel a pending result if a newer copy or shortcut takes precedence.
+- Suppress unintended menu activation for Alt and Windows shortcuts while keeping held modifiers available for the next shortcut.
 - Restore window position, size and maximized state when reopening from the tray.
 - Support mouse back and forward buttons. Drag rule rows by their blank space while retaining text selection inside inputs.
 - Align the scroll thumb with the right edge, lighten dark text fields and float notifications over the bottom of the window. Remove the version from the window title and save silently.

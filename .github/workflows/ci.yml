@@ -1,4 +1,4 @@
-name: Windows packages and portable agent tests
+name: Windows packages and cross-platform agent tests
 
 on:
   push:

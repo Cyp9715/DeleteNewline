@@ -442,8 +442,8 @@ impl Editor {
             .child(self.pref(
                 self.l("Notifications", "알림"),
                 self.l(
-                    "Show a notification after a shortcut runs.",
-                    "단축키로 텍스트를 변환한 후 알림을 표시합니다.",
+                    "Show shortcut results in Windows notifications.",
+                    "단축키 실행 결과를 Windows 알림으로 표시합니다.",
                 ),
                 self.switch("Notification", o.notify, c, cx),
                 c,

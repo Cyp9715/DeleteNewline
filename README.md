@@ -4,8 +4,14 @@ Delete Newline runs repeatable text transformations locally. A profile is an ord
 
 ## Use a profile
 
+New Windows users start with **Remove line breaks** on **Alt+F1**. Select text, press the shortcut and paste with **Ctrl+V**. Each run of line breaks becomes one space. You can edit or delete the preset. Updates keep your existing profiles and shortcuts.
+
 - **On Windows**, build and test a chain in the GPUI editor. Assign a shortcut, select text in another app and press the shortcut. Paste the result from the clipboard. Closing the editor leaves only the tray host running.
 - **For agents**, find a profile by purpose with `get_regex_profiles`, then run it with `apply_regex_profile`. For a one-off edit, `test_regex_chain` returns the transformed text without saving a profile. See the [agent guide](skill/DeleteNewline/SKILL.md) for examples.
+
+Install the Windows app with the MSI or MSIX package. Shortcut results use Windows notifications. You can turn them off in **Settings → Notifications**. The selected text and the transformed text stay out of notifications.
+
+Shortcuts read one selected range through Windows UI Automation or directly from the editor. They copy plain text, leave the source document untouched and cancel if the clipboard changes while processing. If an app cannot expose a selection, paste the text into **Test regex chain** and copy the result from the lower box. Password fields and multiple selections are skipped.
 
 | Connection | Use it for |
 |---|---|
@@ -15,7 +21,7 @@ Delete Newline runs repeatable text transformations locally. A profile is an ord
 
 Changes saved through MCP appear in the open editor and survive restarts. People and agents can edit or delete the same profiles and groups. Removing a group keeps its profiles unless the client explicitly requests deletion of its contents. Shortcuts stay under desktop control. Running a profile or testing a chain leaves no history and never replaces a saved example.
 
-Both HTTP addresses use the default port. The Rust engine, CLI and stdio server also run on Linux. Build them with `cargo build --locked --release -p delete-newline-host`. Use `--data-dir` to select a folder containing `Settings.json`.
+Both HTTP addresses use the default port. The Rust engine, CLI and stdio server also run on Linux. Build them with `cargo build --locked --release -p delete-newline-host`. The CLI and stdio server accept `--data-dir` to select a folder containing `Settings.json`. The Windows desktop app always uses its installed settings.
 
 ## Windows performance
 

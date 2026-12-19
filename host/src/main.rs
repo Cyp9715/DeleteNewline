@@ -2,19 +2,17 @@
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
-#[path = "../../src/countdown.rs"]
-mod countdown;
-#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod editor_process;
 #[cfg(windows)]
-#[path = "../../src/fluent.rs"]
-pub mod fluent;
-#[cfg(windows)]
 mod latest;
 #[cfg(windows)]
+mod menu_mask;
+#[cfg(windows)]
 mod os;
+#[cfg(windows)]
+mod selection;
 #[cfg(windows)]
 mod skills;
 #[cfg(windows)]
@@ -28,7 +26,7 @@ use delete_newline_core::{agent, mcp};
 use delete_newline_core::{data, editor, engine, keys, messages};
 use std::{env, path::PathBuf, process::ExitCode};
 #[cfg(windows)]
-use windows_sys::Win32::System::Com::*;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
 #[cfg(not(windows))]
 mod os {
@@ -60,33 +58,44 @@ fn start() -> Result<i32> {
         return Ok(0);
     }
     #[cfg(windows)]
+    if args.iter().any(|a| a == "--init-settings") {
+        data::Settings::install_starter(&os::directory()?.join("Settings.json"))?;
+        return Ok(0);
+    }
+    #[cfg(windows)]
     if args.iter().any(|a| a == "--remove-login-entry") {
         os::set_startup(false)?;
         return Ok(0);
     }
-    let isolated = args
+    let list = args.iter().any(|a| a == "--profiles");
+    let transform = args.iter().any(|a| a == "--transform");
+    let stdio = args.iter().any(|a| a == "--mcp-stdio");
+    let override_dir = args
         .iter()
         .position(|a| a == "--data-dir")
         .filter(|_| !os::packaged());
-    let dir = if let Some(i) = isolated {
+    let dir = if let Some(i) = override_dir {
+        ensure!(
+            list || transform || stdio,
+            "--data-dir requires --profiles, --transform or --mcp-stdio"
+        );
         let p = PathBuf::from(args.get(i + 1).context("Missing --data-dir value")?);
         ensure!(!p.as_os_str().is_empty(), "Missing --data-dir value");
         std::path::absolute(p)?
     } else {
         os::directory()?
     };
-    if args.iter().any(|a| a == "--mcp-stdio") {
+    if stdio {
         mcp::stdio(dir.join("Settings.json"))?;
         return Ok(0);
     }
-    let list = args.iter().any(|a| a == "--profiles");
-    if list || args.iter().any(|a| a == "--transform") {
+    if list || transform {
         return Ok(agent::run(&dir.join("Settings.json"), list));
     }
     #[cfg(windows)]
     {
         let show = args.iter().any(|a| a == "--show") && !args.iter().any(|a| a == "--startup");
-        desktop::run(&dir, isolated.is_some(), show)?;
+        desktop::run(&dir, show)?;
         Ok(0)
     }
     #[cfg(not(windows))]
@@ -133,25 +142,23 @@ fn main() -> ExitCode {
         .skip(1)
         .all(|a| a == "--show" || a == "--startup");
     unsafe {
-        let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
-        let result = start();
-        if com >= 0 {
-            CoUninitialize()
-        }
-        match result {
+        let runtime = RoInitialize(RO_INIT_MULTITHREADED);
+        let code = match start() {
             Ok(code) => ExitCode::from(code as u8),
             Err(error) => {
                 if gui {
-                    toast::startup_error(&messages::display(
-                        &error,
-                        startup_is_korean(),
-                        messages::STARTUP,
-                    ));
+                    let message = messages::display(&error, startup_is_korean(), messages::STARTUP);
+                    // No tray window exists yet. Submit before leaving the COM apartment.
+                    let _ = toast::Notice::App(&message).show();
                 } else {
                     eprintln!("{error:#}")
                 }
                 ExitCode::FAILURE
             }
+        };
+        if runtime.is_ok() {
+            RoUninitialize()
         }
+        code
     }
 }

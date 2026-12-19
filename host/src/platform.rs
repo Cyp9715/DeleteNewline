@@ -51,6 +51,19 @@ pub(crate) fn replace(temp: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+pub(crate) fn publish_new(temp: &Path, path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    // No REPLACE_EXISTING and no rename fallback on this installer path.
+    let from = wide(temp);
+    let to = wide(path);
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn replace(temp: &Path, path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::Storage::FileSystem::{

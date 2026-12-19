@@ -2,7 +2,7 @@
 //! retain immutable snapshots while the editor and hotkeys keep responding.
 use crate::{
     agent,
-    clipboard::{Clipboard, Outcome},
+    clipboard::{self, Clipboard, Outcome},
     data::{Profile, Settings},
     editor,
     editor_process::Editor,
@@ -10,6 +10,7 @@ use crate::{
     mcp::Server,
     messages::{self, Text},
     os,
+    toast::Notice,
     window::{self, Window},
 };
 use anyhow::{Context, Result, ensure};
@@ -27,7 +28,7 @@ use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 pub enum Event {
     Editor(u64, Value),
     Closed(u64, bool),
-    Clipboard(Arc<Profile>, Outcome),
+    Clipboard(clipboard::Completion),
     Rpc {
         generation: u64,
         name: String,
@@ -55,7 +56,6 @@ impl Bus {
 }
 struct Host {
     file: PathBuf,
-    isolated: bool,
     settings: Arc<Settings>,
     published: Arc<RwLock<Arc<Settings>>>,
     bus: Bus,
@@ -104,13 +104,6 @@ impl Host {
                 None
             };
         let startup = next.startup != self.settings.startup;
-        ensure!(
-            !startup || !self.isolated,
-            Text(
-                "Startup is disabled in isolated mode.",
-                "격리 모드에서는 Windows 시작 시 실행을 설정할 수 없습니다."
-            )
-        );
         if let Some(key) = strict {
             self.window.reserve(key, &next)?;
         }
@@ -141,8 +134,18 @@ impl Host {
         self.window.sync(&self.settings);
         Ok(())
     }
-    fn notify(&self, title: &str, info: &str) {
-        crate::toast::show(title, info, &self.settings.theme);
+    fn shortcut_result(&self, notice: Option<(Arc<Profile>, Outcome)>) {
+        if self.settings.notification
+            && !self.exiting
+            && let Some((p, outcome)) = notice
+        {
+            // Delivery is best effort. The transformation has already finished.
+            let _ = Notice::Shortcut {
+                title: outcome.title(self.settings.ko()),
+                detail: &format!("{}  ·  {}", p.regex_name, p.hotkey.display()),
+            }
+            .show();
+        }
     }
     fn send(&self, value: Value) {
         if let Some(e) = &self.editor {
@@ -186,10 +189,19 @@ impl Host {
         }
         Ok(())
     }
-    fn handle(&mut self, a: &Value) -> Result<()> {
+    fn handle(&mut self, a: &mut Value) -> Result<()> {
         let op = agent::string(a, "op")?;
         let mut focus = None;
         match op {
+            "selection" => {
+                let id = agent::number(a, "request")?;
+                let Value::String(text) = a["text"].take() else {
+                    return Ok(());
+                };
+                let notice = self.clipboard.editor_selection(id, text, self.bus.clone());
+                self.shortcut_result(notice);
+                return Ok(());
+            }
             "close" => {
                 self.send(json!({"kind":"closed"}));
                 return Ok(());
@@ -265,8 +277,8 @@ impl Host {
     }
     fn event(&mut self, event: Event) {
         match event {
-            Event::Editor(epoch, a) if epoch == self.epoch => {
-                if let Err(e) = self.handle(&a) {
+            Event::Editor(epoch, mut a) if epoch == self.epoch => {
+                if let Err(e) = self.handle(&mut a) {
                     let seq = if a["op"] == "edit" {
                         a["seq"].as_u64()
                     } else {
@@ -285,13 +297,11 @@ impl Host {
                 self.editor = None;
                 self.window.suspend(&self.settings, false);
                 if !ok && !self.exiting {
-                    self.notify(
-                        "Delete Newline",
-                        self.settings.l(
-                            "The editor closed unexpectedly. Reopen it from the tray.",
-                            "편집기가 예기치 않게 닫혔습니다. 트레이에서 다시 열어 주세요.",
-                        ),
-                    );
+                    let _ = Notice::App(self.settings.l(
+                        "The editor closed unexpectedly. Reopen it from the tray.",
+                        "편집기가 예기치 않게 닫혔습니다. 트레이에서 다시 열어 주세요.",
+                    ))
+                    .show();
                 }
             }
             Event::Rpc {
@@ -304,17 +314,9 @@ impl Host {
                 let response = self.change_tool(generation, &name, &args, deadline);
                 let _ = reply.send(response);
             }
-            Event::Clipboard(p, outcome) if self.settings.notification => {
-                let s = &self.settings;
-                let title = match outcome {
-                    Outcome::Changed => s.l("Text transformed", "텍스트를 변환했습니다"),
-                    Outcome::Unchanged => s.l("No matching text", "일치하는 항목이 없습니다"),
-                    Outcome::Failed => s.l("Rule failed", "규칙 실행 실패"),
-                };
-                self.notify(
-                    title,
-                    &format!("{}  ·  {}", p.regex_name, p.hotkey.display()),
-                );
+            Event::Clipboard(done) => {
+                let notice = self.clipboard.complete(done);
+                self.shortcut_result(notice);
             }
             _ => {}
         }
@@ -339,19 +341,18 @@ impl Host {
             WM_CLOSE => self.exit(),
             WM_HOTKEY if !self.exiting => {
                 if let Some(p) = self.window.lookup(&self.settings, msg.wParam as i32) {
-                    self.clipboard.copy(p);
+                    // Do this before selection lookup. Alt may be released while
+                    // the target application is still responding to UI Automation.
+                    crate::menu_mask::suppress(p.hotkey);
+                    let notice = self
+                        .clipboard
+                        .copy(p, self.editor.as_ref(), self.bus.clone());
+                    self.shortcut_result(notice);
                 }
             }
-            WM_CLIPBOARDUPDATE => {
-                let bus = self.bus.clone();
-                self.clipboard
-                    .changed(self.window.hwnd, move |profile, outcome| {
-                        let _ = bus.post(Event::Clipboard(profile, outcome));
-                    })
-                    .context(Text(
-                        "Could not process the clipboard. Try the shortcut again.",
-                        "클립보드를 처리할 수 없습니다. 단축키를 다시 눌러 보세요.",
-                    ))?;
+            WM_TIMER if msg.wParam == clipboard::RETRY => {
+                let notice = self.clipboard.retry();
+                self.shortcut_result(notice);
             }
             WM_POWERBROADCAST => {
                 self.clipboard.clear();
@@ -399,22 +400,18 @@ fn open_on_launch(settings: &Settings, explicit: bool, tray_available: bool) -> 
     explicit || !settings.start_on_tray || !tray_available
 }
 
-pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
+pub fn run(dir: &Path, show: bool) -> Result<()> {
     let Some(window) = Window::new(dir)? else {
         return Ok(());
     };
     let file = dir.join("Settings.json");
     let (mut settings, dirty) = Settings::load(&file, true)?;
-    if !isolated {
-        settings.startup = os::startup().unwrap_or(false);
-    }
+    settings.startup = os::startup().unwrap_or(false);
     if dirty {
         settings.save(&file).context(messages::SAVE)?;
     }
-    if !isolated {
-        // A failed skill refresh must not block hotkeys or the editor.
-        let _ = crate::skills::maintain(dir);
-    }
+    // A failed skill refresh must not block hotkeys or the editor.
+    let _ = crate::skills::maintain(dir);
     let (tx, inbox) = mpsc::sync_channel(128);
     let bus = Bus {
         hwnd: window.hwnd as usize,
@@ -423,10 +420,10 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
     settings.revision = uuid::Uuid::new_v4();
     let settings = Arc::new(settings);
     let published = Arc::new(RwLock::new(settings.clone()));
+    let clipboard = Clipboard::new(window.hwnd);
     let mut host = Host {
         window,
         file,
-        isolated,
         settings,
         published,
         bus,
@@ -436,7 +433,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
         editor: None,
         epoch: 0,
         exiting: false,
-        clipboard: Clipboard::new(),
+        clipboard,
     };
     host.window.sync(&host.settings);
     let icon = host.window.install_icon();
@@ -451,7 +448,7 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
                     "MCP will retry on next launch.",
                     "다음 실행 시 MCP 연결을 다시 시도합니다.",
                 );
-                host.notify("Delete Newline", &format!("{error} {retry}"));
+                let _ = Notice::App(&format!("{error} {retry}")).show();
             }
         }
     }
@@ -464,20 +461,20 @@ pub fn run(dir: &Path, isolated: bool, show: bool) -> Result<()> {
         .iter()
         .any(|p| host.window.failed(p.hotkey))
     {
-        host.notify(
-            "Delete Newline",
-            host.settings.l(
-                "Some shortcuts could not be registered.",
-                "일부 단축키를 등록할 수 없습니다.",
-            ),
-        );
+        let _ = Notice::App(host.settings.l(
+            "Some shortcuts could not be registered.",
+            "일부 단축키를 등록할 수 없습니다.",
+        ))
+        .show();
     }
     while let Some(msg) = host.window.next()? {
         if let Err(e) = host.message(msg) {
-            host.notify(
-                "Delete Newline",
-                &messages::display(&e, host.settings.ko(), messages::REQUEST),
-            );
+            let _ = Notice::App(&messages::display(
+                &e,
+                host.settings.ko(),
+                messages::REQUEST,
+            ))
+            .show();
         }
         if host.exiting && host.editor.is_none() {
             break;

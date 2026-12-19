@@ -1,7 +1,6 @@
 //! Microsoft Fluent 2, webLightTheme and the shared orange ramp (sRGB).
 //! Source: @fluentui/tokens 1.0.0-alpha.25, packages/tokens/src in
 //! microsoft/fluentui at 6f67915833ad9ddcf03655133dd8d9c9f4806579.
-//! Shared by the GPUI editor and the host's native notification window.
 
 pub const NEUTRAL_BACKGROUND_1: u32 = 0xffffff;
 pub const NEUTRAL_BACKGROUND_2: u32 = 0xfafafa;

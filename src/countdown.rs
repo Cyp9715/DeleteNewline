@@ -1,5 +1,5 @@
-//! One clock for editor and tray notifications. A delayed frame never extends
-//! the lifetime or restarts a fade.
+//! The editor's transient messages use elapsed time so delayed frames never
+//! extend their lifetime. Windows controls desktop notification duration.
 use std::time::Duration;
 
 pub const LIFETIME: Duration = Duration::from_secs(5);

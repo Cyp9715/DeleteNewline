@@ -1,0 +1,223 @@
+use super::*;
+use crate::engine::Rule;
+use std::cell::Cell;
+
+const TARGET: Target = Target {
+    window: 10,
+    focus: 11,
+    pid: 12,
+};
+
+fn request(id: u64, replacement: &str) -> Request {
+    let mut p = Profile::new("Test");
+    p.regex_chain.items.push(Rule {
+        pattern: r"[\r\n]+".into(),
+        replacement: replacement.into(),
+    });
+    Request {
+        guard: Guard {
+            id,
+            target: TARGET,
+            version: 4,
+            started: Instant::now(),
+        },
+        profile: Arc::new(p),
+    }
+}
+
+// Exercise the actual UTF-16 transfer buffer, without opening the user's clipboard.
+fn value(block: &Allocation) -> String {
+    unsafe {
+        let data = GlobalLock(block.0).cast::<u16>();
+        assert!(!data.is_null());
+        let buffer = std::slice::from_raw_parts(data, GlobalSize(block.0) / 2);
+        let len = buffer.iter().position(|c| *c == 0).unwrap();
+        let text = String::from_utf16(&buffer[..len]).unwrap();
+        GlobalUnlock(block.0);
+        text
+    }
+}
+
+#[test]
+fn time_never_authorizes_using_a_new_clipboard_value() {
+    let g = request(1, " ").guard;
+    for ms in [0, 62, 95, 149, 150, 151, 330, 1800, 2100] {
+        let at = g.started + Duration::from_millis(ms);
+        assert_eq!(g.check(Some(TARGET), 4, at), Ok(()));
+        assert_eq!(g.check(Some(TARGET), 5, at), Err(Outcome::Cancelled));
+    }
+    assert_eq!(
+        g.check(Some(TARGET), 4, g.started + DEADLINE),
+        Err(Outcome::TimedOut)
+    );
+}
+
+#[test]
+fn stale_window_focus_or_process_cancels_the_request() {
+    let g = request(1, " ").guard;
+    for changed in [
+        None,
+        Some(Target {
+            window: 4,
+            ..TARGET
+        }),
+        Some(Target { focus: 4, ..TARGET }),
+        Some(Target { pid: 4, ..TARGET }),
+    ] {
+        assert_eq!(g.check(changed, 4, g.started), Err(Outcome::Cancelled));
+    }
+}
+
+#[test]
+fn a_copy_racing_the_lock_wins_even_after_a_busy_retry() {
+    let g = request(1, " ").guard;
+    let seq = Cell::new(4);
+    let validate = || g.check(Some(TARGET), seq.get(), Instant::now());
+    assert_eq!(
+        commit(validate, || None::<()>, |_| panic!()),
+        Err(Outcome::Busy)
+    );
+    assert_eq!(
+        commit(
+            validate,
+            || {
+                seq.set(5);
+                Some(())
+            },
+            |_| panic!()
+        ),
+        Err(Outcome::Cancelled)
+    );
+    assert_eq!(
+        commit(validate, || panic!(), |_: &()| panic!()),
+        Err(Outcome::Cancelled)
+    );
+}
+
+#[test]
+fn the_lock_covers_the_entire_publication() {
+    let locked = Cell::new(false);
+    struct Lock<'a>(&'a Cell<bool>);
+    impl Drop for Lock<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let result = commit(
+        || Ok(()),
+        || {
+            locked.set(true);
+            Some(Lock(&locked))
+        },
+        |_| {
+            assert!(locked.get());
+            Err(Outcome::WriteFailed)
+        },
+    );
+    assert_eq!(result, Err(Outcome::WriteFailed));
+    assert!(!locked.get());
+}
+
+#[test]
+fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
+    let mut c = Clipboard::new(null_mut());
+    c.clear();
+    let a = request(c.current(), "|");
+    let old = a.guard.id;
+    let old_output = prepare("first\nselection".into(), &a.profile, |_| Ok(()));
+    c.clear();
+    let latest = c.current();
+    c.editor = Some(request(latest, " "));
+    assert!(c.take_editor_request(old).is_none());
+    assert!(
+        c.complete(Completion {
+            request: a,
+            result: old_output
+        })
+        .is_none()
+    );
+    let b = c.take_editor_request(latest).unwrap();
+    assert!(c.take_editor_request(latest).is_none());
+    let result = prepare("second\nselection".into(), &b.profile, |_| Ok(())).unwrap();
+    assert_eq!(value(&result.text), "second selection");
+    c.clear();
+    assert!(
+        c.complete(Completion {
+            request: b,
+            result: Ok(result)
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn transformations_preserve_unicode_and_can_copy_unchanged_or_empty_results() {
+    for (input, replace, expected, outcome) in [
+        ("서울\r\n부산 😀", " ", "서울 부산 😀", Outcome::Changed),
+        ("first\nsecond", "|", "first|second", Outcome::Changed),
+        ("unchanged", " ", "unchanged", Outcome::Unchanged),
+        ("\r\n", "", "", Outcome::Changed),
+    ] {
+        let r = request(1, replace);
+        let p = prepare(input.into(), &r.profile, |v| {
+            assert_eq!(v, input);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(p.status, outcome);
+        assert_eq!(value(&p.text), expected);
+    }
+}
+
+#[test]
+fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
+    let mut p = Profile::new("Test");
+    assert_eq!(
+        prepare(String::new(), &p, |_| panic!()).err(),
+        Some(Outcome::Empty)
+    );
+    assert_eq!(
+        prepare("text".into(), &p, |_| Err(Outcome::Cancelled)).err(),
+        Some(Outcome::Cancelled)
+    );
+    assert_eq!(
+        prepare("a\0b".into(), &p, |_| panic!()).err(),
+        Some(Outcome::WriteFailed)
+    );
+    p.regex_chain.items.push(Rule {
+        pattern: "[".into(),
+        replacement: String::new(),
+    });
+    assert_eq!(
+        prepare("text".into(), &p, |_| panic!()).err(),
+        Some(Outcome::Failed)
+    );
+}
+
+#[test]
+fn every_hotkey_outcome_has_a_korean_and_an_english_toast() {
+    use Outcome::*;
+    for event in [
+        Changed,
+        Unchanged,
+        Failed,
+        Empty,
+        Unavailable,
+        Protected,
+        Multiple,
+        TooLarge,
+        Busy,
+        Cancelled,
+        TimedOut,
+        WriteFailed,
+    ] {
+        assert!(
+            event
+                .title(true)
+                .chars()
+                .any(|s| ('가'..='힣').contains(&s))
+        );
+        assert!(event.title(false).is_ascii());
+        assert!(!event.title(false).is_empty());
+    }
+}
