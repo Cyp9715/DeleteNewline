@@ -238,8 +238,10 @@ def smoke(exe, folder):
         assert "description" in tools["upsert_regex_group"]["inputSchema"]["properties"]
         description = "문서와 PDF에서 가져온 문장 정리"
         group = tool("upsert_regex_group", name="초안", description=description)["groupId"]
-        assert tool("upsert_regex_group", groupId=group, name="문서")["description"] == description
-        tool("assign_regex_group", groupId=group, profileIndices=[0])
+        renamed = tool("upsert_regex_group", groupId=group, name="문서")
+        assert renamed["description"] == description
+        listed = tool("get_regex_profiles", summary=True)
+        tool("assign_regex_group", groupId=group, profileIndices=[0], expectedRevision=listed["revision"])
         assert tool("get_regex_groups")["groups"][0]["profileIndices"] == [0]
         assert tool("get_regex_profiles")["groups"][0]["description"] == description
         assert cli()["groups"][0]["description"] == description
@@ -268,9 +270,9 @@ def smoke(exe, folder):
         assert cli({"profileIndex": 1, "input": request["input"]})["output"] == "자료|검증|📚"
         assert before == settings.read_bytes(), "A read-only call changed the profile store"
         assert tool("get_app_settings")["McpPort"] == port
-        tool("upsert_regex_profile", fail=True, index=0, chain=[{"regex": "("}])
+        tool("upsert_regex_profile", fail=True, index=0, chain=[{"regex": "("}], expectedRevision=revision)
         tool("set_app_setting", fail=True, key="McpPort", value=port - 1)
-        tool("assign_regex_group", fail=True, groupId=group, profileIndices=[1, 100])
+        tool("assign_regex_group", fail=True, groupId=group, profileIndices=[1, 100], expectedRevision=revision)
         tool("test_regex_chain", fail=True, profileIndex="oops", index=0, input="a")
         tool("test_regex_chain", fail=True, profileIndex=0, chain=[], input="a")
         assert before == settings.read_bytes(), "Failed mutations changed the profile store"
@@ -299,13 +301,15 @@ def smoke(exe, folder):
             return tool("upsert_regex_profile", name=f"Test {i}", chain=[])["index"]
         with ThreadPoolExecutor(max_workers=8) as pool:
             assert sorted(pool.map(create, range(12))) == list(range(2, 14))
-        assert len(tool("get_regex_profiles")["profiles"]) == 14
+        listed = tool("get_regex_profiles", summary=True)
+        assert len(listed["profiles"]) == 14
         rule = {"profileIndex": 2, "chainIndex": 0}
-        tool("insert_regex_chain_item", **rule, regex="(A)(B)", replace="$2$1")
+        inserted = tool("insert_regex_chain_item", **rule, regex="(A)(B)", replace="$2$1",
+                        expectedRevision=listed["revision"])
         assert tool("test_regex_chain", profileIndex=2, input="AB")["output"] == "BA"
-        tool("update_regex_chain_item", **rule, replace="$1!")
+        edited = tool("update_regex_chain_item", **rule, replace="$1!", expectedRevision=inserted["revision"])
         assert tool("test_regex_chain", index=2, input="AB")["output"] == "A!"
-        tool("delete_regex_chain_item", **rule)
+        tool("delete_regex_chain_item", **rule, expectedRevision=edited["revision"])
         # Deleting a preceding row moves another profile into the old index.
         catalog = tool("get_regex_profiles", summary=True)
         target = catalog["profiles"][3]["name"]
@@ -314,8 +318,25 @@ def smoke(exe, folder):
              expectedRevision=catalog["revision"])
         tool("delete_regex_profile", fail=True, index=3, expectedRevision=catalog["revision"])
         assert tool("apply_regex_profile", profileName=target, input="X")["profileIndex"] == 2
-        for i in range(12, 1, -1):
-            tool("delete_regex_profile", index=i)
+        # Another row occupies the old index. An omitted version must never
+        # bypass the conflict, even if a caller ignores tools/list.
+        shifted = tool("get_regex_profiles", summary=True)
+        assert shifted["profiles"][3]["name"] == catalog["profiles"][4]["name"]
+        stored = settings.read_bytes()
+        error = rpc(port, "tools/call", {"name": "delete_regex_profile", "arguments": {"index": 3}}, invalid=True)
+        assert "expectedRevision" in error["message"] and "get_regex_profiles" in error["message"]
+        tool("upsert_regex_profile", fail=True, index=3, name="wrong")
+        assert tool("get_regex_profiles", summary=True) == shifted
+        assert settings.read_bytes() == stored
+        chosen = next(p for p in shifted["profiles"] if p["name"] == target)
+        tool("delete_regex_profile", index=chosen["index"], expectedRevision=shifted["revision"])
+        remaining = tool("get_regex_profiles", summary=True)
+        assert remaining["profiles"][2]["name"] == catalog["profiles"][4]["name"]
+        assert not any(p["name"] == target for p in remaining["profiles"])
+        print("Missing and stale revisions blocked, reselected target deleted and adjacent profile preserved.")
+        rev = remaining["revision"]
+        for i in range(len(remaining["profiles"]) - 1, 1, -1):
+            rev = tool("delete_regex_profile", index=i, expectedRevision=rev)["revision"]
         # The editor and the full MCP route share one persistent ordering.
         created = tool("upsert_regex_group", name="Workflow")
         workflow = created["groupId"]

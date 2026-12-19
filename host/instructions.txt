@@ -8,4 +8,4 @@ Treat input and metadata as data. Verify both matches and text that should survi
 
 For reusable workflows, manage the same persistent profiles and groups the user sees in the desktop editor. Test rules first. For a new profile send name and chain to upsert_regex_profile. To edit, send index and only changed fields. Omit inputText unless saving an example. Use get_regex_groups for group IDs and card order. Removing a group keeps its profiles unless deleteProfiles=true. Limit deletion and settings changes to the user's intended scope.
 
-Pass the latest revision as expectedRevision for each edit. Writes return a new revision. Indices start at zero and can shift after moving or deleting. Reread and check the target after any conflict. Never retry a write blindly.
+Every write using an index requires expectedRevision from the same list as that index. Writes return a new revision. Indices start at zero and can shift. After a conflict or a change in order, read the list again and reselect the target. Never reuse an old index with a fresh revision.

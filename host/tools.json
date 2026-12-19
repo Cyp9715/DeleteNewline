@@ -249,7 +249,7 @@
     {
       "name": "assign_regex_group",
       "title": "Move profiles to a group",
-      "description": "Move profiles to an existing group using global profileIndices and groupId. Use null to move them to the root. A group disappears when its last member leaves.",
+      "description": "Move profiles to an existing group using global profileIndices and groupId. Use null to move them to the root. A group disappears when its last member leaves. Pass expectedRevision from the list that supplied the indices.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -277,7 +277,8 @@
         },
         "required": [
           "groupId",
-          "profileIndices"
+          "profileIndices",
+          "expectedRevision"
         ],
         "additionalProperties": false
       },
@@ -443,10 +444,15 @@
           "expectedRevision": {
             "type": "string",
             "format": "uuid",
-            "description": "Copy revision from the latest catalog. Refresh it after a change."
+            "description": "Required for edits with index. Copy revision from the same get_regex_profiles result as index."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "dependentRequired": {
+          "index": [
+            "expectedRevision"
+          ]
+        }
       },
       "annotations": {
         "title": "Save or edit a profile",
@@ -459,7 +465,7 @@
     {
       "name": "insert_regex_chain_item",
       "title": "Insert one regex rule into a profile chain",
-      "description": "Insert a rule before chainIndex, shifting subsequent rules right. Use the current chain length to append.",
+      "description": "Insert a rule before chainIndex, shifting subsequent rules right. Use the current chain length to append. Pass expectedRevision from the list that supplied the indices.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -490,7 +496,8 @@
         "required": [
           "profileIndex",
           "chainIndex",
-          "regex"
+          "regex",
+          "expectedRevision"
         ],
         "additionalProperties": false
       },
@@ -505,7 +512,7 @@
     {
       "name": "update_regex_chain_item",
       "title": "Update one regex rule in a profile chain",
-      "description": "Edit one existing rule by global profileIndex and zero-based chainIndex. Supply regex, replace or both. Omitted fields keep their values.",
+      "description": "Edit one existing rule by global profileIndex and zero-based chainIndex. Supply regex, replace or both. Omitted fields keep their values. Pass expectedRevision from the list that supplied the indices.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -535,7 +542,8 @@
         },
         "required": [
           "profileIndex",
-          "chainIndex"
+          "chainIndex",
+          "expectedRevision"
         ],
         "anyOf": [
           {
@@ -606,7 +614,7 @@
     {
       "name": "delete_regex_chain_item",
       "title": "Delete one regex rule from a profile chain",
-      "description": "Remove the rule at chainIndex. Later rules move up. The profile remains.",
+      "description": "Remove the rule at chainIndex. Later rules move up. The profile remains. Pass expectedRevision from the list that supplied the indices.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -628,7 +636,8 @@
         },
         "required": [
           "profileIndex",
-          "chainIndex"
+          "chainIndex",
+          "expectedRevision"
         ],
         "additionalProperties": false
       },
@@ -659,7 +668,8 @@
           }
         },
         "required": [
-          "index"
+          "index",
+          "expectedRevision"
         ],
         "additionalProperties": false
       },

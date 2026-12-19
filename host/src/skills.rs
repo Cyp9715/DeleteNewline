@@ -16,7 +16,7 @@ const RETIRED_ROOTS: [&str; 2] = [r".copilot\skills", r".config\opencode\skills"
 // An arbitrary pre-existing directory or a user-edited guide is never replaced.
 fn known_guide(original: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
-    const PRIOR: [&str; 9] = [
+    const PRIOR: [&str; 11] = [
         "FAFAD0E8AC2EE04C6929A120290055963CB4A371612A4C4B4CD9768233E534B2",
         "AB5078AF5FC783BDA8E67FC4C46E2F2641FD096173DA1C22AC00C7110EA96F06",
         "05B6BF1DCCB212570E555CD5E05F085EA0386794958AC94C49EC9C12313A22D2",
@@ -27,6 +27,8 @@ fn known_guide(original: &[u8]) -> bool {
         "7700FFE01B67C19041B7F4C45DF5AE90B01754B10650073C23F203E732A884B4",
         "EBAA0DDBDC5AF75656722AFFF853C1728D34A9343444B2E318B74895C0BAEDC4",
         "469838DFDEC2BD7BDB85975DC0E8F3E42B7ECE078F4B35D823A1EF58381FD4BD",
+        "7B58E270C37F68023E5DFE8DB03651597BE9CB49A2836780B2EE54F7198D0CD8",
+        "BFE3774B9F4191EEC8B1374A7D4D96C06CE8998EA13AB99FE5B0DE3D828C925A",
     ];
     PRIOR.contains(&format!("{:X}", Sha256::digest(original)).as_str())
 }
@@ -205,7 +207,7 @@ pub fn install() -> Result<()> {
 
 pub fn maintain(dir: &Path) -> Result<()> {
     let marker = dir.join("skill-v4.installed");
-    const GUIDE_VERSION: &str = "4-shared-catalog";
+    const GUIDE_VERSION: &str = "4-guarded-indices";
     if fs::read_to_string(&marker).as_deref().ok() == Some(GUIDE_VERSION) {
         return Ok(());
     }

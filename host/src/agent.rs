@@ -298,6 +298,10 @@ pub fn read(s: &Settings, name: &str, a: &Value) -> Result<Value> {
     }
 }
 
+// Positions are only stable within the snapshot that supplied them. Check on
+// the writer thread even when a client has skipped MCP schema validation.
+pub(crate) const REVISION_REQUIRED: &str = "Missing expectedRevision. Read get_regex_profiles, select the target again and pass that list's revision as expectedRevision.";
+
 pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<Value> {
     // Run on the single writer thread after dequeueing, not on the network
     // thread where another edit could still overtake the request.
@@ -306,13 +310,20 @@ pub fn change(s: &mut Settings, name: &str, a: &Value) -> Result<Value> {
         a.get("hotkey").is_none(),
         "Shortcuts are managed in the desktop editor."
     );
-    if matches!(name, "move_regex_card" | "move_regex_chain_item")
-        || name == "delete_regex_group" && flag(a, "deleteProfiles")?
-    {
-        ensure!(
-            a.get("expectedRevision").is_some(),
-            "Read get_regex_profiles first and pass its revision as expectedRevision."
-        );
+    let needs_revision = match name {
+        "upsert_regex_profile" => a.get("index").is_some(),
+        "delete_regex_group" => flag(a, "deleteProfiles")?,
+        "delete_regex_profile"
+        | "assign_regex_group"
+        | "move_regex_card"
+        | "insert_regex_chain_item"
+        | "update_regex_chain_item"
+        | "delete_regex_chain_item"
+        | "move_regex_chain_item" => true,
+        _ => false,
+    };
+    if needs_revision {
+        ensure!(a.get("expectedRevision").is_some(), REVISION_REQUIRED);
     }
     let result = match name {
         "upsert_regex_group" => {
@@ -535,10 +546,11 @@ mod tests {
         for _ in 0..2 {
             change(&mut s,"upsert_regex_profile",&json!({"name":"정리","chain":[{"regex":"[\\r\\n]+","replace":" "}],"inputText":"untouched"})).unwrap();
         }
+        let rev = s.revision;
         change(
             &mut s,
             "assign_regex_group",
-            &json!({"groupId":g,"profileIndices":[1]}),
+            &json!({"groupId":g,"profileIndices":[1],"expectedRevision":rev}),
         )
         .unwrap();
         let before = serde_json::to_string(&s).unwrap();
@@ -681,7 +693,7 @@ mod tests {
         );
         for args in [
             json!({"index":0,"hotkey":"Alt+F2"}),
-            json!({"index":0,"name":" "}),
+            json!({"index":0,"name":" ","expectedRevision":revision}),
         ] {
             assert!(change(&mut s, "upsert_regex_profile", &args).is_err());
         }
@@ -741,7 +753,12 @@ mod tests {
         move_card(&mut s, json!(3), json!(1), false).unwrap();
         assert_eq!(names(&s), "CDEBA");
         assert_eq!(root(&s), json!([1, 3, g]));
-        change(&mut s, "delete_regex_profile", &json!({"index":1})).unwrap();
+        change(
+            &mut s,
+            "delete_regex_profile",
+            &json!({"index":1,"expectedRevision":rev}),
+        )
+        .unwrap();
         assert_eq!(root(&s), json!([2, g]));
         for args in [
             json!({"groupId":g,"deleteProfiles":true}),
@@ -763,6 +780,81 @@ mod tests {
     }
 
     #[test]
+    fn positional_writes_refuse_missing_and_stale_revisions_before_mutation() {
+        let mut s = Settings::default();
+        for name in ["A", "B", "C"] {
+            change(
+                &mut s,
+                "upsert_regex_profile",
+                &json!({"name":name,"chain":[
+                    {"regex":"first","replace":"1"},{"regex":"second","replace":"2"}
+                ]}),
+            )
+            .unwrap();
+        }
+        let old = s.revision;
+        change(
+            &mut s,
+            "delete_regex_profile",
+            &json!({"index":0,"expectedRevision":old}),
+        )
+        .unwrap();
+        // Simulate the desktop commit. B's old position now belongs to C.
+        s.revision = Uuid::new_v4();
+        let snapshot = serde_json::to_vec(&s).unwrap();
+        for (name, mut args) in [
+            ("delete_regex_profile", json!({"index":1})),
+            ("upsert_regex_profile", json!({"index":1,"name":"wrong"})),
+            (
+                "assign_regex_group",
+                json!({"profileIndices":[1],"groupId":null}),
+            ),
+            (
+                "move_regex_card",
+                json!({"card":1,"target":0,"after":false}),
+            ),
+            (
+                "insert_regex_chain_item",
+                json!({"profileIndex":1,"chainIndex":0,"regex":"abc"}),
+            ),
+            (
+                "update_regex_chain_item",
+                json!({"profileIndex":1,"chainIndex":0,"replace":"bad"}),
+            ),
+            (
+                "move_regex_chain_item",
+                json!({"profileIndex":1,"chainIndex":0,"toIndex":1}),
+            ),
+            (
+                "delete_regex_chain_item",
+                json!({"profileIndex":1,"chainIndex":0}),
+            ),
+        ] {
+            assert_eq!(
+                change(&mut s, name, &args).unwrap_err().to_string(),
+                REVISION_REQUIRED,
+                "{name}"
+            );
+            for invalid in [json!(old), Value::Null, json!("invalid")] {
+                args["expectedRevision"] = invalid;
+                let err = change(&mut s, name, &args).unwrap_err();
+                assert!(err.to_string().contains("Catalog changed"), "{name}");
+            }
+            assert_eq!(serde_json::to_vec(&s).unwrap(), snapshot);
+        }
+        let latest = read(&s, "get_regex_profiles", &json!({"summary":true})).unwrap();
+        assert_eq!(latest["profiles"][0]["name"], "B");
+        change(
+            &mut s,
+            "delete_regex_profile",
+            &json!({"index":0,"expectedRevision":latest["revision"]}),
+        )
+        .unwrap();
+        assert_eq!(s.profiles.len(), 1);
+        assert_eq!(s.profiles[0].regex_name, "C");
+    }
+
+    #[test]
     fn chain_mutations() {
         let mut s = Settings::default();
         change(
@@ -771,11 +863,12 @@ mod tests {
             &json!({"name":"test","chain":[]}),
         )
         .unwrap();
+        let rev = s.revision;
         for (op, r) in [("insert", "X"), ("update", "Y"), ("delete", "")] {
             change(
                 &mut s,
                 &format!("{op}_regex_chain_item"),
-                &json!({"profileIndex":0,"chainIndex":0,"regex":"A","replace":r}),
+                &json!({"profileIndex":0,"chainIndex":0,"regex":"A","replace":r,"expectedRevision":rev}),
             )
             .unwrap();
             assert_eq!(

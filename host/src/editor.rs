@@ -520,10 +520,11 @@ mod tests {
         .unwrap();
         assert!(s.group(b).is_err());
         assert!(s.group(a).is_ok());
+        let rev = s.revision;
         crate::agent::change(
             &mut s,
             "assign_regex_group",
-            &json!({"profileIndices":[2],"groupId":null}),
+            &json!({"profileIndices":[2],"groupId":null,"expectedRevision":rev}),
         )
         .unwrap();
         assert_eq!(s.groups.len(), 1);

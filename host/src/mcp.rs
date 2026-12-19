@@ -178,6 +178,9 @@ fn rpc(endpoint: Endpoint, mut message: Value, dispatch: &Dispatch) -> Option<Va
                     .filter_map(Value::as_str)
                     .find(|&key| !fields.contains_key(key))
             {
+                if key == "expectedRevision" {
+                    return invalid(crate::agent::REVISION_REQUIRED);
+                }
                 return invalid(&format!("Missing argument '{key}' for {name}."));
             }
             if endpoint == Endpoint::Text
@@ -694,6 +697,23 @@ mod tests {
                 json!({"index":0,"hotkey":"Ctrl+F5"}),
             ),
             ("delete_regex_profile", json!({})),
+            ("delete_regex_profile", json!({"index":0})),
+            (
+                "assign_regex_group",
+                json!({"profileIndices":[0],"groupId":null}),
+            ),
+            (
+                "insert_regex_chain_item",
+                json!({"profileIndex":0,"chainIndex":0,"regex":"x"}),
+            ),
+            (
+                "update_regex_chain_item",
+                json!({"profileIndex":0,"chainIndex":0,"replace":"new"}),
+            ),
+            (
+                "delete_regex_chain_item",
+                json!({"profileIndex":0,"chainIndex":0}),
+            ),
             ("get_regex_profiles", json!({"summmary":true})),
         ] {
             let message = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}});
