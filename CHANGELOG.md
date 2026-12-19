@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.2 — 2026-12-20
+
+- Press **Ctrl+F** to find profiles and groups by name. Going back restores your search and scroll position.
+- The orange line and gradient now follow the card edge you point to. Cards no longer show pop-ups on hover.
+
 ## 4.0.1 — 2026-12-19
 
 - Supply transparent taskbar icons for both Windows themes in the Store package.

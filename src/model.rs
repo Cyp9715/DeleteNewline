@@ -90,14 +90,28 @@ impl Selection {
         self.anchor = Some(id);
     }
 
-    pub fn retain_visible(&mut self, profiles: &[Profile], groups: &[Group], open: Option<&str>) {
+    pub fn retain_visible(
+        &mut self,
+        profiles: &[Profile],
+        groups: &[Group],
+        open: Option<&str>,
+        search: &NameFilter,
+    ) {
         self.ids.retain(|id| {
             profiles
                 .iter()
-                .any(|p| p.id == *id && p.group.as_deref() == open)
+                .any(|p| p.id == *id && p.group.as_deref() == open && search.matches(&p.regex_name))
         });
-        self.groups
-            .retain(|id| open.is_none() && groups.iter().any(|g| &g.id == id));
+        self.groups.retain(|id| {
+            open.is_none()
+                && groups.iter().any(|g| {
+                    &g.id == id
+                        && search.matches_folder(
+                            g,
+                            profiles.iter().filter(|p| p.group.as_ref() == Some(id)),
+                        )
+                })
+        });
     }
 
     // Capture exactly what the confirmation covers, including all members of
@@ -244,6 +258,48 @@ impl Tile<'_> {
     }
 }
 
+#[derive(Default)]
+pub struct NameFilter(String);
+
+impl NameFilter {
+    pub fn new(text: &str) -> Self {
+        Self(text.trim().to_lowercase())
+    }
+
+    pub fn active(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        !self.active() || name.contains(&self.0) || name.to_lowercase().contains(&self.0)
+    }
+
+    fn matches_folder<'a>(
+        &self,
+        group: &Group,
+        mut members: impl Iterator<Item = &'a Profile>,
+    ) -> bool {
+        self.matches(&group.name) || members.any(|p| self.matches(&p.regex_name))
+    }
+
+    pub fn visible<'a>(
+        &self,
+        profiles: &'a [Profile],
+        groups: &'a [Group],
+        open: Option<&str>,
+    ) -> Vec<Tile<'a>> {
+        // Filter existing tiles so a matching member keeps its folder intact.
+        let mut visible = tiles(profiles, groups, open);
+        if self.active() {
+            visible.retain(|tile| match tile {
+                Tile::Single(p) => self.matches(&p.regex_name),
+                Tile::Folder(g, members) => self.matches_folder(g, members.iter().copied()),
+            });
+        }
+        visible
+    }
+}
+
 // The host supplies the display slots, including those of empty groups.
 // Member order and the order of ungrouped profiles follow the shared catalog.
 pub fn tiles<'a>(
@@ -332,6 +388,98 @@ mod tests {
             ..Default::default()
         }
     }
+
+    #[test]
+    fn card_search_uses_names_and_keeps_folder_scope_and_display_order() {
+        let mut profiles = [
+            profile(1, None),
+            profile(2, Some("a")),
+            profile(3, Some("a")),
+            profile(4, None),
+        ];
+        profiles[0].regex_name = "PDF 정리".into();
+        profiles[1].regex_name = "새 pdf 정리".into();
+        profiles[2].description = "PDF 정리".into();
+        profiles[3].regex_name = "pdf 원문".into();
+        let groups = [Group {
+            id: "a".into(),
+            name: "PDF 문서".into(),
+            description: String::new(),
+            slot: 1,
+        }];
+        let folder = CardId::Group("a".into());
+        let ids = |q, open| {
+            NameFilter::new(q)
+                .visible(&profiles, &groups, open)
+                .iter()
+                .map(Tile::id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(" \t ", None),
+            [CardId::Profile(1), folder.clone(), CardId::Profile(4)]
+        );
+        assert_eq!(
+            ids(" pDf ", None),
+            [CardId::Profile(1), folder.clone(), CardId::Profile(4)]
+        );
+        assert_eq!(ids("정리", None), [CardId::Profile(1), folder.clone()]);
+        assert_eq!(ids("문서", None), [folder]);
+        assert_eq!(ids("정리", Some("a")), [CardId::Profile(2)]);
+        assert!(ids("문서", Some("a")).is_empty());
+        assert!(ids("원문", Some("a")).is_empty());
+        assert!(ids(".*", None).is_empty());
+    }
+
+    #[test]
+    fn filtered_range_and_refresh_never_select_a_hidden_card() {
+        let mut profiles = [profile(1, None), profile(2, None), profile(3, None)];
+        profiles[0].regex_name = "Clean".into();
+        profiles[2].regex_name = "Cleanup".into();
+        let query = NameFilter::new("clean");
+        let visible: Vec<_> = query
+            .visible(&profiles, &[], None)
+            .iter()
+            .map(Tile::id)
+            .collect();
+        let mut selected = Selection::default();
+        selected.single(1);
+        selected.select(&visible, CardId::Profile(3), false, true);
+        assert_eq!(selected.deletion_ids(&profiles), [1, 3]);
+        profiles[0].regex_name = "Renamed".into();
+        selected.retain_visible(&profiles, &[], None, &query);
+        assert_eq!(selected.deletion_ids(&profiles), [3]);
+    }
+
+    #[test]
+    fn matching_members_keep_one_complete_folder_until_the_last_match_is_gone() {
+        let mut profiles = [2, 3, 4].map(|id| profile(id, Some("g")));
+        profiles[0].regex_name = "Clean".into();
+        profiles[2].regex_name = "Cleanup".into();
+        let groups = [Group {
+            id: "g".into(),
+            name: "Documents".into(),
+            description: "Clean".into(),
+            slot: 0,
+        }];
+        let search = NameFilter::new("clean");
+        let visible = search.visible(&profiles, &groups, None);
+        let [Tile::Folder(folder, members)] = visible.as_slice() else {
+            panic!("Expected a single folder");
+        };
+        assert_eq!(folder.id, "g");
+        assert_eq!(members.iter().map(|p| p.id).collect::<Vec<_>>(), [2, 3, 4]);
+        let mut selected = Selection::default();
+        selected.select(&[], visible[0].id(), false, false);
+        profiles[0].regex_name.clear();
+        selected.retain_visible(&profiles, &groups, None, &search);
+        assert_eq!(selected.deletion_ids(&profiles), [2, 3, 4]);
+        profiles[2].regex_name.clear();
+        selected.retain_visible(&profiles, &groups, None, &search);
+        assert!(selected.is_empty());
+        assert!(search.visible(&profiles, &groups, None).is_empty());
+    }
+
     #[test]
     fn a_detail_view_follows_edits_and_moves_but_never_a_reused_position() {
         let mut rows = [profile(1, None), profile(2, None)];
@@ -448,7 +596,12 @@ mod tests {
         let mut selection = Selection::default();
         selection.single(2);
         selection.select(&[], CardId::Group("gone".into()), true, false);
-        selection.retain_visible(&[profile(2, Some("other"))], &[], None);
+        selection.retain_visible(
+            &[profile(2, Some("other"))],
+            &[],
+            None,
+            &NameFilter::default(),
+        );
         assert!(selection.is_empty());
         selection.select(&[CardId::Profile(1)], CardId::Profile(1), false, true);
         assert_eq!(selection.ids, BTreeSet::from([1]));

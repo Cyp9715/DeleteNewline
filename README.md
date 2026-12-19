@@ -29,7 +29,9 @@ Suppose a schedule uses US dates. You want `04/18/2027    Choose a venue` to bec
 
 Each rule receives the previous rule's output. Use **Add regex item** to add a step, or drag the empty space in a row to change the order.
 
-Drag a profile onto another profile to create a group. Drop it at the orange line between cards to reorder it. Double-click a card to open it. Right-click for actions such as **Remove from group** and **Ungroup**.
+Press **Ctrl+F** to search by name. Double-click a matching group to see the results inside it. Go back to restore your previous search.
+
+Drag a profile to the center of another card to group them, or to either edge to reorder it. The orange line marks the drop position. Right-click for actions such as **Remove from group** and **Ungroup**.
 
 ## Use an AI agent
 

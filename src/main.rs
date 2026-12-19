@@ -47,8 +47,39 @@ enum ToastKind {
     Recovery,
 }
 
+// Keep the search text and scroll position, never an inactive input widget.
+#[derive(Default)]
+struct GridPosition {
+    y: Pixels,
+    query: SharedString,
+    search_open: bool,
+}
+
+impl GridPosition {
+    fn inside_group(&self, id: &str, profiles: &[Profile]) -> Self {
+        if !self.search_open {
+            return Self::default();
+        }
+        // A match on the group name alone should open the whole group.
+        let filter = model::NameFilter::new(&self.query);
+        let member_match = filter.active()
+            && profiles
+                .iter()
+                .any(|p| p.group.as_deref() == Some(id) && filter.matches(&p.regex_name));
+        Self {
+            y: px(0.),
+            query: if member_match {
+                self.query.clone()
+            } else {
+                SharedString::default()
+            },
+            search_open: true,
+        }
+    }
+}
+
 enum Visit {
-    Group(String, Pixels),
+    Group(String, GridPosition),
     Profile(u64, Pixels),
     Settings(Pixels),
 }
@@ -84,6 +115,9 @@ struct Editor {
     profiles: Vec<Profile>,
     form: Option<Form>,
     selection: Selection,
+    search: Option<Field>,
+    last_search: SharedString,
+    filter: model::NameFilter,
     page: Page,
     groups: Vec<Group>,
     current_group: Option<String>,
@@ -105,7 +139,7 @@ struct Editor {
     toast: Option<(Entity<view::Toast>, ToastKind)>,
     clear_toast: Option<Task<()>>,
     forward: Vec<Visit>,
-    root_offset: Pixels,
+    root_grid: GridPosition,
     // Used when the user changes profiles. The new editor always starts at its top.
     scroll: ScrollHandle,
 }
@@ -207,6 +241,9 @@ impl Editor {
             profiles: Vec::new(),
             form: None,
             selection: Selection::default(),
+            search: None,
+            last_search: SharedString::default(),
+            filter: model::NameFilter::default(),
             page: Page::Grid,
             groups: Vec::new(),
             current_group: None,
@@ -234,7 +271,7 @@ impl Editor {
             toast: None,
             clear_toast: None,
             forward: Vec::new(),
-            root_offset: px(0.),
+            root_grid: GridPosition::default(),
             scroll: ScrollHandle::new(),
         };
         editor.apply_theme(window, cx);
@@ -343,7 +380,7 @@ impl Editor {
                 })
             }
             Page::Settings => line(&self.port),
-            Page::Grid => None,
+            Page::Grid => self.search.as_ref().and_then(line),
         }
     }
 
@@ -367,6 +404,14 @@ impl Editor {
                 let theme_changed = settings.theme != self.settings.theme;
                 if first || settings.ko != self.settings.ko {
                     gpui_component::set_locale(if settings.ko { "ko" } else { "en" });
+                    if let Some(search) = &self.search {
+                        let placeholder = if settings.ko {
+                            "이름으로 검색"
+                        } else {
+                            "Search by Name"
+                        };
+                        search.update(cx, |s, cx| s.set_placeholder(placeholder, w, cx));
+                    }
                 }
                 let topmost_changed = settings.top != self.settings.top;
                 self.settings = settings;
@@ -376,10 +421,8 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|id| !self.groups.iter().any(|g| g.id == *id))
                 {
-                    self.current_group = None;
+                    self.switch_scope(None, None, w, cx);
                     self.forward.clear();
-                    self.selection = Selection::default();
-                    self.grid_scroll.set_offset(point(px(0.), px(0.)));
                 }
                 if theme_changed {
                     self.apply_theme(w, cx);
@@ -392,15 +435,13 @@ impl Editor {
                 }
                 let current = self.form.as_ref().map(|f| f.id);
                 self.profiles = profiles;
-                self.selection.retain_visible(
-                    &self.profiles,
-                    &self.groups,
-                    self.current_group.as_deref(),
-                );
+                self.retain_visible_selection();
                 if self.selection.is_empty() && matches!(self.popup, Some(Popup::Context(_))) {
                     self.popup = None;
                 }
                 if let Some(id) = focus {
+                    self.hide_search();
+                    w.focus(&self.root, cx);
                     self.forward.clear();
                     self.page = Page::Grid;
                     self.selection.single(id);
@@ -427,8 +468,7 @@ impl Editor {
                     f.regex_name.clone_from(&p.regex_name);
                     f.description.clone_from(&p.description);
                     if self.current_group != p.group {
-                        self.current_group.clone_from(&p.group);
-                        self.grid_scroll.set_offset(point(px(0.), px(0.)));
+                        self.switch_scope(p.group.clone(), None, w, cx);
                         self.forward.clear();
                     }
                     self.selection.single(id);
@@ -551,8 +591,7 @@ impl Editor {
         }
         if let model::ProfileChange::Updated(id, group) = change {
             if self.current_group != group {
-                self.current_group = group;
-                self.grid_scroll.set_offset(point(px(0.), px(0.)));
+                self.switch_scope(group, None, w, cx);
             }
             self.select_one(id, w, cx);
         } else {
@@ -620,7 +659,7 @@ impl Editor {
     }
 
     // The tree is at most two levels deep (group, then profile or settings).
-    // Keep just the destination IDs and offsets, never inactive editor views.
+    // History records only the destination and its position.
     fn go_forward(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.popup.is_some() || self.page != Page::Grid || self.saving.is_some() {
             return;
@@ -629,11 +668,9 @@ impl Editor {
             return;
         };
         match visit {
-            Visit::Group(id, y) if self.groups.iter().any(|g| g.id == id) => {
-                let remaining = std::mem::take(&mut self.forward);
-                self.enter_group(Some(id), w, cx);
-                self.forward = remaining;
-                self.grid_scroll.set_offset(point(px(0.), y));
+            Visit::Group(id, position) if self.groups.iter().any(|g| g.id == id) => {
+                self.switch_scope(Some(id), Some(position), w, cx);
+                self.navigate(Page::Grid, w, cx);
             }
             Visit::Profile(id, y)
                 if self
@@ -654,21 +691,49 @@ impl Editor {
 
     fn enter_group(&mut self, group: Option<String>, w: &mut Window, cx: &mut Cx) {
         if group.is_some() {
-            self.root_offset = self.grid_scroll.offset().y;
             self.forward.clear();
-        } else if let Some(id) = self.current_group.take() {
+        } else if let Some(id) = &self.current_group {
             self.forward
-                .push(Visit::Group(id, self.grid_scroll.offset().y));
+                .push(Visit::Group(id.clone(), self.grid_position()));
         }
-        let offset = if group.is_some() {
-            px(0.)
+        self.switch_scope(group, None, w, cx);
+        self.navigate(Page::Grid, w, cx);
+    }
+
+    fn grid_position(&self) -> GridPosition {
+        GridPosition {
+            y: self.grid_scroll.offset().y,
+            query: self.last_search.clone(),
+            search_open: self.search.is_some(),
+        }
+    }
+
+    // Catalog updates can also change scope while a detail editor is open.
+    // Switch the grid without changing pages or taking keyboard focus.
+    fn switch_scope(
+        &mut self,
+        group: Option<String>,
+        saved: Option<GridPosition>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let position = if let Some(id) = &group {
+            if self.current_group.is_none() {
+                self.root_grid = self.grid_position();
+            }
+            saved.unwrap_or_else(|| self.root_grid.inside_group(id, &self.profiles))
         } else {
-            self.root_offset
+            std::mem::take(&mut self.root_grid)
         };
         self.current_group = group;
         self.selection = Selection::default();
-        self.grid_scroll.set_offset(point(px(0.), offset));
-        self.navigate(Page::Grid, w, cx);
+        // A new field keeps undo/redo local to the current search.
+        self.hide_search();
+        self.last_search = position.query;
+        if position.search_open {
+            self.show_search(w, cx);
+        }
+        self.grid_scroll.set_offset(point(px(0.), position.y));
     }
 
     fn choose(&mut self, id: CardId, m: Modifiers, w: &mut Window, cx: &mut Cx) {
@@ -679,10 +744,7 @@ impl Editor {
         // A range follows the displayed order, where a collapsed group counts
         // once and an empty group is still selectable. Ordinary clicks need no list.
         let order = if m.shift {
-            model::tiles(&self.profiles, &self.groups, self.current_group.as_deref())
-                .iter()
-                .map(model::Tile::id)
-                .collect()
+            self.visible_cards().iter().map(model::Tile::id).collect()
         } else {
             Vec::new()
         };
@@ -714,6 +776,9 @@ impl Editor {
             self.forward.push(Visit::Settings(self.scroll.offset().y));
         }
         self.page = page;
+        if page == Page::Grid && self.filter.active() {
+            self.retain_visible_selection();
+        }
         if page != Page::Detail && self.saving.is_none() {
             self.form = None;
         }
@@ -828,6 +893,80 @@ impl Editor {
         }
     }
 
+    fn visible_cards(&self) -> Vec<model::Tile<'_>> {
+        self.filter
+            .visible(&self.profiles, &self.groups, self.current_group.as_deref())
+    }
+
+    fn retain_visible_selection(&mut self) {
+        self.selection.retain_visible(
+            &self.profiles,
+            &self.groups,
+            self.current_group.as_deref(),
+            &self.filter,
+        );
+    }
+
+    fn update_search(&mut self, text: SharedString, cx: &mut Cx) {
+        self.filter = model::NameFilter::new(&text);
+        self.last_search = text;
+        self.selection = Selection::default();
+        self.grid_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn hide_search(&mut self) {
+        if self.search.take().is_none() {
+            return;
+        }
+        if self.filter.active() {
+            self.filter = model::NameFilter::default();
+            self.selection = Selection::default();
+            self.grid_scroll.set_offset(point(px(0.), px(0.)));
+        } else {
+            self.last_search = SharedString::default();
+        }
+    }
+
+    fn toggle_search(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.search.is_some() {
+            self.hide_search();
+            w.focus(&self.root, cx);
+            cx.notify();
+        } else {
+            self.show_search(w, cx).update(cx, |state, cx| {
+                state.focus(w, cx);
+                state.select_all(w, cx);
+            });
+        }
+    }
+
+    fn show_search(&mut self, w: &mut Window, cx: &mut Cx) -> Field {
+        let search = field(
+            &self.last_search,
+            self.l("Search by Name", "이름으로 검색"),
+            w,
+            cx,
+        );
+        cx.subscribe_in(&search, w, |s, field, event, _, cx| {
+            if s.search.as_ref() != Some(field) {
+                return;
+            }
+            match event {
+                InputEvent::Change => s.update_search(field.read(cx).value(), cx),
+                InputEvent::Blur if !s.filter.active() => {
+                    s.hide_search();
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        self.search = Some(search.clone());
+        self.update_search(self.last_search.clone(), cx);
+        search
+    }
+
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         if self.input_menu.is_some() {
             return;
@@ -867,6 +1006,17 @@ impl Editor {
             } else {
                 return;
             }
+        } else if self.page == Page::Grid
+            && key == "f"
+            && m.control
+            && !m.alt
+            && !m.shift
+            && !m.platform
+            && !cx.has_active_drag()
+        {
+            if !event.is_held {
+                self.toggle_search(w, cx);
+            }
         } else if m.alt && !m.control && !m.shift && !m.platform && matches!(key, "left" | "right")
         {
             if key == "left" {
@@ -876,7 +1026,9 @@ impl Editor {
             }
         } else if key == "escape" {
             if self.page == Page::Grid {
-                if self.selection.is_empty() && self.current_group.is_some() {
+                if self.search.is_some() && self.selection.is_empty() {
+                    return;
+                } else if self.selection.is_empty() && self.current_group.is_some() {
                     self.enter_group(None, w, cx);
                 } else {
                     self.selection = Selection::default();
@@ -1049,4 +1201,44 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{GridPosition, Profile, px};
+
+    #[test]
+    fn group_search_inherits_only_member_matches_and_starts_at_the_top() {
+        let profiles = [Profile {
+            regex_name: "PDF 정리".into(),
+            group: Some("a".into()),
+            ..Default::default()
+        }];
+        let root = GridPosition {
+            query: " pDf ".into(),
+            search_open: true,
+            y: px(-230.),
+        };
+        let group = root.inside_group("a", &profiles);
+        assert!(group.search_open);
+        assert_eq!(group.query, root.query);
+        assert_eq!(group.y, px(0.));
+        assert_eq!(root.y, px(-230.));
+
+        // A matching member in a different folder must not hide this folder's contents.
+        let other = root.inside_group("b", &profiles);
+        assert!(other.search_open);
+        assert!(other.query.is_empty());
+    }
+
+    #[test]
+    fn a_closed_search_does_not_filter_a_new_group() {
+        let root = GridPosition {
+            query: "PDF".into(),
+            ..Default::default()
+        };
+        let group = root.inside_group("a", &[]);
+        assert!(!group.search_open);
+        assert!(group.query.is_empty());
+    }
 }

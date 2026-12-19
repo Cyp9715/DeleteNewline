@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{self, CardDrag, DropAction, Tile};
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 
 const TILE_WIDTH: f32 = 320.;
 const GAP: f32 = 8.;
@@ -10,80 +10,48 @@ const TILE_RADIUS: f32 = 5.;
 const INSERT_WIDTH: Pixels = px(4.);
 const FADE_FRACTION: f32 = 0.55;
 
-// Each hit area extends to the middle of the gap. Approaching a gap from
-// either card must put the line in exactly the same place.
-fn insertion_line(area: Bounds<Pixels>, after: bool) -> Bounds<Pixels> {
-    let center = if after { area.right() } else { area.left() };
-    Bounds::new(
-        point(center - INSERT_WIDTH * 0.5, area.top() + px(GAP * 0.5)),
-        size(INSERT_WIDTH, area.size.height - px(GAP)),
-    )
-}
-
-// Only the topmost drop area sets the insertion for this frame. Paint it
-// after the cards so the adjacent card cannot cover the gradient.
+// Only the topmost drop area sets the insertion for this frame.
 #[derive(Clone)]
 struct DropPreview {
     drag: CardDrag,
-    moving_before: usize,
     insertion: Rc<Cell<Option<Insertion>>>,
 }
 
-#[derive(Debug, PartialEq)]
 struct Insertion {
-    gap: usize,
-    slots: Range<usize>,
+    line: Bounds<Pixels>,
+    fade: Bounds<Pixels>,
+    angle: f32,
 }
 
 impl Insertion {
-    fn new(index: usize, after: bool, moving_before: usize, count: usize) -> Self {
-        // The drop removes the selection before inserting it at the anchor.
-        // Count visible cards, not profile IDs, to include groups and wrap rows.
-        let gap = index + usize::from(after);
-        let start = gap - moving_before;
-        Self {
-            gap,
-            slots: start..start + count,
-        }
-    }
-
-    fn paint(self, layout: &ScrollHandle, color: Hsla, w: &mut Window) {
-        // Start at the gap, even when the pointer is over the other card.
-        // At a row break the marker follows the slot on the destination row.
-        let left = self.slots.start < self.gap;
-        let right = self.slots.end > self.gap;
-        let index = if left { self.gap - 1 } else { self.gap };
-        let Some(slot) = layout.bounds_for_item(index) else {
-            return;
+    // Two edges can mean the same insertion, even on different rows. Keep
+    // the line against the hovered edge and fade inward on that card only.
+    fn new(card: Bounds<Pixels>, after: bool) -> Self {
+        let length = card.size.width * FADE_FRACTION;
+        let (line_x, fade_x, angle) = if after {
+            (card.right(), card.right() - length, 270.)
+        } else {
+            (card.left() - INSERT_WIDTH, card.left(), 90.)
         };
-        let line = insertion_line(slot.inset(px(-GAP / 2.)), left);
-        if left {
-            paint_fade(line, slot.size.width, true, color, w);
+        Self {
+            line: Bounds::new(
+                point(line_x, card.top()),
+                size(INSERT_WIDTH, card.size.height),
+            ),
+            fade: Bounds::new(point(fade_x, card.top()), size(length, card.size.height)),
+            angle,
         }
-        if right
-            && (!left
-                || layout
-                    .bounds_for_item(self.gap)
-                    .is_some_and(|b| b.top() == slot.top()))
-        {
-            paint_fade(line, slot.size.width, false, color, w);
-        }
-        w.paint_quad(fill(line, color).corner_radii(INSERT_WIDTH * 0.5));
     }
-}
 
-// The fade touches the line and has no card outline, inset or corner radius.
-fn paint_fade(line: Bounds<Pixels>, width: Pixels, left: bool, color: Hsla, w: &mut Window) {
-    let length = width * FADE_FRACTION + px(GAP * 0.5);
-    let center = line.center().x;
-    let start = if left { center - length } else { center };
-    let area = Bounds::new(point(start, line.top()), size(length, line.size.height));
-    let gradient = linear_gradient(
-        if left { 270. } else { 90. },
-        linear_color_stop(color.opacity(0.36), 0.),
-        linear_color_stop(color.opacity(0.), 1.),
-    );
-    w.paint_quad(fill(area, gradient));
+    fn paint(self, color: Hsla, w: &mut Window) {
+        let gradient = linear_gradient(
+            self.angle,
+            linear_color_stop(color.opacity(0.36), 0.),
+            linear_color_stop(color.opacity(0.), 1.),
+        );
+        w.paint_quad(fill(self.fade, gradient));
+        w.paint_quad(fill(self.line, color).corner_radii(INSERT_WIDTH * 0.5));
+    }
 }
 
 fn grid_button(id: &'static str, path: &'static str, size: f32) -> Stateful<Div> {
@@ -401,20 +369,16 @@ impl Editor {
                         let Some(action) = indicator(&preview.drag, &hover, w) else {
                             return;
                         };
+                        let card = bounds.inset(px(GAP / 2.));
                         match action {
                             DropAction::Join => w.paint_quad(
-                                outline(bounds.inset(px(GAP / 2.)), c.drag, BorderStyle::Solid)
+                                outline(card, c.drag, BorderStyle::Solid)
                                     .background(c.drag.opacity(0.22))
                                     .corner_radii(px(TILE_RADIUS))
                                     .border_widths(px(2.)),
                             ),
                             DropAction::Insert { after } => {
-                                preview.insertion.set(Some(Insertion::new(
-                                    index,
-                                    after,
-                                    preview.moving_before,
-                                    preview.drag.cards().len(),
-                                )));
+                                preview.insertion.set(Some(Insertion::new(card, after)));
                             }
                         }
                     },
@@ -498,14 +462,6 @@ impl Editor {
                                 .child(p.description.clone()),
                         ),
                 )
-            })
-            .when(!cx.has_active_drag(), |x| {
-                let title = SharedString::from(if p.description.trim().is_empty() {
-                    p.regex_name.clone()
-                } else {
-                    format!("{}\n{}", p.regex_name, p.description)
-                });
-                x.tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
             })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
@@ -625,13 +581,6 @@ impl Editor {
                     )
                     .child(label(caption, c.muted).text_size(px(12.)).truncate()),
             )
-            .when(
-                !cx.has_active_drag() && !g.description.trim().is_empty(),
-                |x| {
-                    let description = SharedString::from(g.description.clone());
-                    x.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
-                },
-            )
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 let m = e.modifiers();
@@ -659,13 +608,18 @@ impl Editor {
     }
 
     pub(super) fn grid(&self, c: Palette, cx: &mut Cx) -> Div {
-        let items = model::tiles(&self.profiles, &self.groups, self.current_group.as_deref());
-        let selection = self.selection.drag_selection();
+        let items = self.visible_cards();
+        let filtered = self.filter.active();
+        let selection = if filtered {
+            None
+        } else {
+            self.selection.drag_selection()
+        };
         let layout = ScrollHandle::new();
-        let mut preview = match &self.dragging {
+        let mut moving_count = 0;
+        let preview = match &self.dragging {
             Some(DragOrigin::Cards(drag)) => Some(DropPreview {
                 drag: drag.clone(),
-                moving_before: 0,
                 insertion: Rc::default(),
             }),
             _ => None,
@@ -683,11 +637,16 @@ impl Editor {
         let empty = items.is_empty();
         for (index, item) in items.into_iter().enumerate() {
             let id = item.id();
-            let drag = CardDrag::new(id.clone(), index, &selection);
             let card = match item {
                 Tile::Single(p) => self.single_tile(p, c, cx),
                 Tile::Folder(g, members) => self.folder_tile(g, &members, c, cx),
             };
+            // Only the unfiltered layout has unambiguous drop positions.
+            if filtered {
+                cards = cards.child(card);
+                continue;
+            }
+            let drag = CardDrag::new(id.clone(), index, &selection);
             let scroll = self.grid_scroll.clone();
             let editor = cx.entity().downgrade();
             let moving = preview
@@ -720,18 +679,16 @@ impl Editor {
                     .child(card)
                     .child(self.drop_area(id, index, &layout, preview.clone(), c, cx)),
             );
-            if let Some(p) = &mut preview {
-                p.moving_before += usize::from(moving);
-            }
+            moving_count += usize::from(moving);
         }
         // An MCP refresh can remove a card while the pointer is down.
-        if let Some(preview) = preview.filter(|p| p.moving_before == p.drag.cards().len()) {
+        if let Some(preview) = preview.filter(|p| moving_count == p.drag.cards().len()) {
             cards = cards.child(
                 canvas(
                     |_, _, _| (),
                     move |_, _, w, _| {
                         if let Some(insertion) = preview.insertion.take() {
-                            insertion.paint(&layout, c.drag, w);
+                            insertion.paint(c.drag, w);
                         }
                     },
                 )
@@ -758,13 +715,19 @@ impl Editor {
                     .pb(px(GRID_INSET + BUTTON_SIZE + GAP))
                     .when(self.current_group.is_none(), |x| x.pt(px(GRID_INSET)))
                     .on_click(cx.listener(|s, _, w, cx| {
-                        if !s.selection.is_empty() {
+                        if s.search.is_some() || !s.selection.is_empty() {
                             s.selection = Selection::default();
                             w.focus(&s.root, cx);
                             cx.notify();
                         }
                     }))
-                    .when(empty, |x| {
+                    .when(empty && filtered, |x| {
+                        x.child(row().justify_center().pt(px(85.)).child(label(
+                            self.l("No matching cards", "검색 결과가 없습니다"),
+                            c.muted,
+                        )))
+                    })
+                    .when(empty && !filtered, |x| {
                         x.child(
                             col()
                                 .items_center()
@@ -791,6 +754,37 @@ impl Editor {
                     .child(cards),
             )
             .child(scrollbar("grid-scrollbar", &self.grid_scroll, true))
+            .when_some(self.search.as_ref(), |x, search| {
+                x.child(
+                    div()
+                        .id("card-search")
+                        .absolute()
+                        .bottom(px(24.))
+                        .left(relative(0.5))
+                        .ml(px(-130.))
+                        .w(px(260.))
+                        .occlude()
+                        .rounded(px(5.))
+                        .bg(c.panel)
+                        .shadow_sm()
+                        .child(text_field(
+                            search,
+                            false,
+                            cx,
+                            Input::new(search)
+                                .prefix(icon("\u{e721}").text_color(c.muted))
+                                .suffix(
+                                    small("close-search", "\u{e711}", c).size(px(22.)).on_click(
+                                        cx.listener(|s, _, w, cx| {
+                                            if s.search.is_some() {
+                                                s.toggle_search(w, cx);
+                                            }
+                                        }),
+                                    ),
+                                ),
+                        )),
+                )
+            })
             // Let drops through to the last row under the floating controls.
             .when(!cx.has_active_drag(), |x| {
                 x.child(
@@ -1129,78 +1123,105 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, GAP, GRID_INSET, Insertion, TILE_WIDTH, insertion_line, point, px, size};
+    use super::{
+        Bounds, FADE_FRACTION, GAP, GRID_INSET, Insertion, Pixels, TILE_WIDTH, point, px, size,
+    };
 
-    #[test]
-    fn insertion_follows_the_final_slot_from_either_edge_of_the_gap() {
-        // A between B and C ends up on B's old slot, to the left of the line.
-        let right = Insertion::new(1, true, 1, 1);
-        assert_eq!(right, Insertion::new(2, false, 1, 1));
-        assert_eq!(right.slots, 1..2);
-        assert_eq!(right.gap, 2);
-
-        // C between A and B ends up on B's old slot, to the right of the line.
-        let left = Insertion::new(0, true, 0, 1);
-        assert_eq!(left, Insertion::new(1, false, 0, 1));
-        assert_eq!(left.slots, 1..2);
-        assert_eq!(left.gap, 1);
+    fn card(col: usize, row: usize) -> Bounds<Pixels> {
+        Bounds::new(
+            point(
+                px(GRID_INSET + (TILE_WIDTH + GAP) * col as f32),
+                px(GRID_INSET + (92. + GAP) * row as f32),
+            ),
+            size(px(TILE_WIDTH), px(92.)),
+        )
     }
 
     #[test]
-    fn insertion_covers_the_whole_selection_across_rows_and_at_grid_edges() {
-        assert_eq!(Insertion::new(0, false, 0, 2).slots, 0..2);
-        assert_eq!(Insertion::new(5, true, 2, 2).slots, 4..6);
-        // In a three-column grid the block spans the end and start of two rows.
-        let split = Insertion::new(2, true, 1, 2);
-        assert_eq!(split, Insertion::new(3, false, 1, 2));
-        assert_eq!(split.slots, 2..4);
+    fn the_same_gap_highlights_only_the_hovered_card() {
+        let a = card(0, 0);
+        let b = card(1, 0);
+        let right = Insertion::new(a, true);
+        let left = Insertion::new(b, false);
+        assert_eq!(right.line.left(), a.right());
+        assert_eq!(left.line.right(), b.left());
+        assert!(right.line.right() <= left.line.left());
+        assert_eq!(right.fade.right(), right.line.left());
+        assert_eq!(left.fade.left(), left.line.right());
+        assert_eq!(right.angle, 270.);
+        assert_eq!(left.angle, 90.);
+        for marker in [left, right] {
+            assert_eq!(marker.fade.size.width, px(TILE_WIDTH * FADE_FRACTION));
+            assert_eq!(marker.line.size.height, a.size.height);
+            assert_eq!(marker.fade.size.height, a.size.height);
+        }
     }
 
     #[test]
-    fn preview_matches_reorder_for_every_selection_in_a_six_card_group() {
-        use crate::{model::reorder, protocol::Profile};
+    fn wrapped_insertions_stay_on_the_hovered_row() {
+        for columns in [2, 3, 5] {
+            let last = card(columns - 1, 0);
+            let next = card(0, 1);
+            let end = Insertion::new(last, true);
+            let start = Insertion::new(next, false);
+            assert_eq!(end.line.top(), last.top());
+            assert_eq!(end.fade.top(), last.top());
+            assert_eq!(start.line.top(), next.top());
+            assert_eq!(start.fade.top(), next.top());
+            assert!(end.line.right() < last.right() + px(GRID_INSET - 8.));
+            assert!(start.line.left() > px(0.));
+        }
+    }
+
+    #[test]
+    fn both_edges_preserve_reorder_for_every_selection_in_a_six_card_group() {
+        use crate::{
+            model::{CardDrag, CardId, DropAction, DropZone, reorder},
+            protocol::Profile,
+        };
 
         let profiles = [8, 12, 4, 1, 9, 2].map(|id| Profile {
             id,
             group: Some("group".into()),
             ..Default::default()
         });
-        for mask in 1..1 << profiles.len() {
+        for mask in 1usize..1 << profiles.len() {
             let moving: Vec<_> = profiles
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| mask & (1 << i) != 0)
                 .map(|(_, p)| p.id)
                 .collect();
+            let mut cards: Vec<_> = moving.iter().copied().map(CardId::Profile).collect();
+            cards.sort();
+            let drag = CardDrag::new(
+                CardId::Profile(moving[0]),
+                mask.trailing_zeros() as usize,
+                &Some(cards.into()),
+            );
             for (index, target) in profiles.iter().enumerate() {
                 if moving.contains(&target.id) {
                     continue;
                 }
-                let before = profiles[..index]
-                    .iter()
-                    .filter(|p| moving.contains(&p.id))
-                    .count();
-                for after in [false, true] {
-                    let preview = Insertion::new(index, after, before, moving.len());
+                for (x, expected_after) in [(1., false), (TILE_WIDTH - 1., true)] {
+                    let zone = DropZone::at(x, 45., TILE_WIDTH, 92.);
+                    let Some(DropAction::Insert { after }) =
+                        drag.action(&CardId::Profile(target.id), index, true, zone)
+                    else {
+                        panic!("expected insertion at the hovered edge");
+                    };
+                    assert_eq!(after, expected_after);
                     let order = reorder(&profiles, Some("group"), &moving, target.id, after)
                         .unwrap_or_else(|| profiles.iter().map(|p| p.id).collect());
-                    assert_eq!(order[preview.slots], moving);
+                    let anchor = order.iter().position(|id| *id == target.id).unwrap();
+                    let start = if after {
+                        anchor + 1
+                    } else {
+                        anchor - moving.len()
+                    };
+                    assert_eq!(order[start..start + moving.len()], moving);
                 }
             }
         }
-    }
-
-    #[test]
-    fn either_side_of_a_gap_paints_the_same_line_without_covering_a_card() {
-        let card = |x| Bounds::new(point(px(x), px(18.)), size(px(TILE_WIDTH), px(92.)));
-        let left = card(GRID_INSET);
-        let right = card(GRID_INSET + TILE_WIDTH + GAP);
-        let marker = |card: Bounds<_>, after| insertion_line(card.inset(px(-GAP / 2.)), after);
-        let line = marker(left, true);
-        assert_eq!(line, marker(right, false));
-        assert!(line.left() > left.right() && line.right() < right.left());
-        assert_eq!((line.top(), line.bottom()), (left.top(), left.bottom()));
-        assert!(marker(left, false).left() > px(0.));
-        assert!(marker(right, true).right() < right.right() + px(GRID_INSET - 8.));
     }
 }
