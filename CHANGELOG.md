@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.0.0 — 2026-12-06
+## 4.0.0 — 2026-12-19
 
 - Set up **Remove line breaks** on **Alt+F1** for new Windows users. Preserve existing settings, including empty or missing profile lists.
 - Offer three read-only text tools at `/mcp/text` alongside the full `/mcp` catalog. Search profile and group names and descriptions. Copy either URL from Settings.
@@ -18,7 +18,7 @@
 - Assign or clear shortcuts directly above the regex chain. Keep group selection in the name and description dialog. Simplify the chain editor and remove the copy button. Keep group descriptions available on hover and through MCP.
 - Mark dragged cards with a dashed orange outline. Widen both reorder zones and keep the orange insertion line between cards. Fade orange from the line to just past the center of the destination card. Outline the whole destination for grouping. Remove a group when its last member leaves. Keep Ungroup in the group context menu.
 - Use Windows notifications for shortcut results and host warnings. Keep validation, recovery and confirmation controls in the editor.
-- Read the selected text through Windows UI Automation or the editor. Cancel a pending result if a newer copy or shortcut takes precedence.
+- Read the selected text through Windows UI Automation or the editor. For apps with custom selection handling, request a single Ctrl+C after the shortcut is released and verify the copy source. Cancel a pending result if a newer copy or shortcut takes precedence.
 - Suppress unintended menu activation for Alt and Windows shortcuts while keeping held modifiers available for the next shortcut.
 - Restore window position, size and maximized state when reopening from the tray.
 - Support mouse back and forward buttons. Drag rule rows by their blank space while retaining text selection inside inputs.
