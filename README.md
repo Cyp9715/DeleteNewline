@@ -33,9 +33,24 @@ Drag a profile onto another profile to create a group. Drop it at the orange lin
 
 ## Use an AI agent
 
-On first launch, the Windows app installs the [`delete-newline` skill](skill/DeleteNewline/SKILL.md) in `~/.agents/skills/delete-newline` and `~/.claude/skills/delete-newline`. Open the app once, then start a new session in a compatible client. Try this with a short sample of your own.
+Open Delete Newline once, then start a new session in your agent. Select the [`delete-newline` skill](skill/DeleteNewline/SKILL.md), describe the edit, and paste your text.
 
-> Use Delete Newline to convert the US dates in this schedule to YYYY-MM-DD. Keep the task names and order. Run it once without saving a profile.
+| Client | How to select the skill |
+| --- | --- |
+| [ChatGPT desktop](https://learn.chatgpt.com/docs/skills-and-plugins) | Type `@` and select `delete-newline` from the suggestions. |
+| [Codex](https://developers.openai.com/codex/skills/) | Type `$delete-newline`. In the CLI or IDE, you can also use `/skills`. |
+| [Claude Code](https://code.claude.com/docs/en/skills) | Type `/delete-newline` in a local session. |
+| [Claude Cowork](https://code.claude.com/docs/en/skills#use-skills-in-cowork-and-cloud-sessions) | Enable the skill in your Claude account first. Start a new task, then type `/` or open `+` to [browse available skills](https://support.claude.com/en/articles/13837440-use-plugins-in-claude). |
+
+Try this in Codex with a line from the schedule above.
+
+> `$delete-newline` Convert the US dates to YYYY-MM-DD. Keep task names and order. Run once without saving a profile.
+>
+> `04/18/2027    Choose a venue`
+
+The result is `2027-04-18    Choose a venue`.
+
+The Windows app installs the skill in `~/.agents/skills/delete-newline` and `~/.claude/skills/delete-newline`. Cowork does not read these local folders. If the skill is missing, [upload it to your Claude account](https://support.claude.com/en/articles/12512180-use-skills-in-claude). To run transformations, the agent also needs access to the local Delete Newline executable or a compatible MCP connection.
 
 ![A one-off agent run showing the request, original schedule and verified output](docs/images/agent-example.png)
 
