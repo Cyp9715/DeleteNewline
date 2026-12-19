@@ -31,14 +31,14 @@ impl Editor {
     fn shortcut_row(&self, f: &Form, c: Palette, cx: &mut Cx) -> Div {
         let profile = self.profiles.iter().find(|p| p.id == f.id);
         let key = profile.map_or("", |p| p.shortcut.as_str());
-        let caption = if self.recording {
+        let caption = if self.recording.is_some() {
             self.l("Press a shortcut…", "단축키를 누르세요…")
         } else if key.is_empty() {
             self.l("Click to set a shortcut", "클릭하여 단축키 지정")
         } else {
             key
         };
-        let color = if self.recording {
+        let color = if self.recording.is_some() {
             c.accent
         } else if profile.is_some_and(|p| p.failed) {
             c.danger
@@ -57,7 +57,7 @@ impl Editor {
                     .flex_1()
                     .bg(c.bg)
                     .border_1()
-                    .border_color(if self.recording {
+                    .border_color(if self.recording.is_some() {
                         c.accent
                     } else {
                         c.control_border
@@ -65,14 +65,15 @@ impl Editor {
                     .text_color(color)
                     .child(div().truncate().child(caption.to_owned()))
                     .on_click(cx.listener(|s, _, w, cx| {
-                        s.recording = !s.recording;
-                        if s.recording {
-                            w.focus(&s.recorder, cx);
-                        } else {
+                        if s.recording.is_some() {
+                            s.stop_recording(w, cx);
                             w.focus(&s.root, cx);
+                        } else {
+                            s.recording = Some(platform::ShortcutRecorder::new(w));
+                            w.focus(&s.recorder, cx);
+                            s.record_state(w);
+                            cx.notify();
                         }
-                        s.record_state(w);
-                        cx.notify();
                     })),
             )
             .when(!key.is_empty(), |x| {

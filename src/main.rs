@@ -92,7 +92,7 @@ struct Editor {
     dragging: Option<DragOrigin>,
     grid_scroll: ScrollHandle,
     port: Field,
-    recording: bool,
+    recording: Option<platform::ShortcutRecorder>,
     root: FocusHandle,
     recorder: FocusHandle,
     logo: Arc<Image>,
@@ -164,6 +164,10 @@ impl Editor {
             if !w.is_window_active() {
                 s.input_menu = None;
                 cx.stop_active_drag(w);
+                if s.recording.is_some() {
+                    s.stop_recording(w, cx);
+                    return;
+                }
             }
             s.record_state(w)
         })
@@ -211,7 +215,7 @@ impl Editor {
             dragging: None,
             grid_scroll: ScrollHandle::new(),
             port,
-            recording: false,
+            recording: None,
             root,
             recorder,
             logo: Arc::new(Image::from_bytes(
@@ -736,13 +740,12 @@ impl Editor {
 
     fn record_state(&self, window: &Window) {
         self.send(
-            json!({"op":"record","active":window.is_window_active(),"recording":self.recording}),
+            json!({"op":"record","active":window.is_window_active(),"recording":self.recording.is_some()}),
         );
     }
 
     fn stop_recording(&mut self, w: &Window, cx: &mut Cx) {
-        if self.recording {
-            self.recording = false;
+        if self.recording.take().is_some() {
             self.record_state(w);
             cx.notify();
         }
@@ -790,15 +793,10 @@ impl Editor {
         let m = event.keystroke.modifiers;
         if key == "escape" && cx.stop_active_drag(w) {
             // Cancelling a drag keeps the selection and open group intact.
-        } else if self.recording {
+        } else if let Some(recording) = &self.recording {
             if key == "escape" {
                 self.stop_recording(w, cx);
-            } else if let Some(vk) = platform::virtual_key(key) {
-                // Windows.System.VirtualKeyModifiers differs from Win32 MOD_*.
-                let mods = m.control as u32
-                    | (m.alt as u32) << 1
-                    | (m.shift as u32) << 2
-                    | (m.platform as u32) << 3;
+            } else if let Some((vk, mods)) = recording.shortcut(&event.keystroke) {
                 if mods != 0 {
                     self.set_shortcut(vk, mods, w, cx);
                 } else {

@@ -9,14 +9,16 @@ use windows_sys::Win32::{
     Graphics::Gdi::ScreenToClient,
     UI::{
         HiDpi::GetDpiForWindow,
+        Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, HTBOTTOM,
-            HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTSIZEFIRST, HTSIZELAST,
-            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCDESTROY, WM_NCHITTEST,
-            WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WS_EX_TOPMOST, WS_MAXIMIZE,
-            WS_MINIMIZE, WS_THICKFRAME,
+            CallNextHookEx, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW,
+            GetWindowThreadProcessId, HHOOK, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
+            HTLEFT, HTRIGHT, HTSIZEFIRST, HTSIZELAST, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, MSG,
+            PM_REMOVE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+            SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_GETMESSAGE,
+            WM_KEYDOWN, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+            WM_NCLBUTTONUP, WM_SYSKEYDOWN, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MINIMIZE, WS_THICKFRAME,
         },
     },
 };
@@ -309,9 +311,81 @@ pub fn activate(window: &Window) {
     }
 }
 
-// The recorder is scoped to our focused GPUI window. Use Windows virtual
-// keys so that punctuation, function keys and the number pad round-trip.
-pub fn virtual_key(key: &str) -> Option<u32> {
+// GPUI converts Shift+1 to "!" (without Shift) and both number rows to
+// the same digit. Keep the original VK of just these ambiguous keys until
+// the focused recorder handles that message. No global keyboard hook.
+thread_local! {
+    static RECORD_WINDOW: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static SYMBOL_KEY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+fn symbol_key(vk: u32) -> Option<u32> {
+    matches!(vk, 0x30..=0x39 | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xdf | 0xe2).then_some(vk)
+}
+
+unsafe extern "system" fn record_symbol(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: WH_GETMESSAGE supplies a live MSG for the duration of the call.
+    // Do not change or consume it. GPUI remains responsible for key dispatch.
+    unsafe {
+        if code >= 0 && w == PM_REMOVE as usize {
+            let msg = &*(l as *const MSG);
+            if msg.hwnd == RECORD_WINDOW.get() && matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+            {
+                SYMBOL_KEY.set(symbol_key(msg.wParam as u32));
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, w, l)
+    }
+}
+
+pub struct ShortcutRecorder(HHOOK);
+
+impl ShortcutRecorder {
+    pub fn new(window: &Window) -> Self {
+        // GPUI handles key-down before dispatching to the window procedure.
+        // Observe only this editor thread and only while recording.
+        let mut hook = std::ptr::null_mut();
+        if let Some(h) = hwnd(window) {
+            let tid = unsafe { GetWindowThreadProcessId(h, std::ptr::null_mut()) };
+            if tid != 0 {
+                RECORD_WINDOW.set(h);
+                hook = unsafe {
+                    SetWindowsHookExW(
+                        WH_GETMESSAGE,
+                        Some(record_symbol),
+                        std::ptr::null_mut(),
+                        tid,
+                    )
+                };
+            }
+        }
+        Self(hook)
+    }
+
+    pub fn shortcut(&self, key: &gpui::Keystroke) -> Option<(u32, u32)> {
+        let vk = SYMBOL_KEY.take().or_else(|| virtual_key(&key.key))?;
+        let m = key.modifiers;
+        let shift = m.shift || unsafe { GetKeyState(VK_SHIFT.into()) < 0 };
+        // Persist Windows.System.VirtualKeyModifiers, not Win32 MOD_*.
+        let mods =
+            m.control as u32 | (m.alt as u32) << 1 | (shift as u32) << 2 | (m.platform as u32) << 3;
+        Some((vk, mods))
+    }
+}
+
+impl Drop for ShortcutRecorder {
+    fn drop(&mut self) {
+        RECORD_WINDOW.set(std::ptr::null_mut());
+        SYMBOL_KEY.set(None);
+        if !self.0.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(self.0);
+            }
+        }
+    }
+}
+
+fn virtual_key(key: &str) -> Option<u32> {
     let value = match key.to_ascii_lowercase().as_str() {
         "backspace" => 8,
         "tab" => 9,
@@ -430,6 +504,16 @@ mod tests {
             let packed = ((y as u16 as u32) << 16) | x as u16 as u32;
             let point = screen_point(packed as LPARAM);
             assert_eq!((point.x, point.y), (i32::from(x), i32::from(y)));
+        }
+    }
+
+    #[test]
+    fn only_ambiguous_symbols_use_the_native_virtual_key() {
+        assert_eq!(symbol_key(0x31), Some(0x31));
+        assert_eq!(symbol_key(0x61), Some(0x61));
+        assert_eq!(symbol_key(0xbd), Some(0xbd));
+        for key in [0x41, 0x5b, 0x5c, 0x75, 0x10] {
+            assert_eq!(symbol_key(key), None);
         }
     }
 

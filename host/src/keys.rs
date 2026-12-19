@@ -161,10 +161,22 @@ mod tests {
     }
     #[test]
     fn reserved() {
-        for (modifiers, key) in [(1, 67), (8, 76), (2, 115), (2, 9)] {
+        for (modifiers, key) in [(1, 67), (8, 68), (8, 76), (2, 115), (2, 9)] {
             assert!(!Key { modifiers, key }.allowed())
         }
     }
+    #[test]
+    fn win_combinations_preserve_modifiers_for_registration() {
+        for (modifiers, flags) in [(8, 0x4008), (12, 0x400c), (9, 0x400a)] {
+            let key = Key {
+                modifiers,
+                key: 117,
+            };
+            assert!(key.allowed());
+            assert_eq!(key.native_mods(), flags);
+        }
+    }
+
     #[test]
     fn unique_ids() {
         let mut seen = std::collections::HashSet::new();
