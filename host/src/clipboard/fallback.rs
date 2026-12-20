@@ -20,9 +20,6 @@ use windows_sys::Win32::{
 const RELEASE_LIMIT: Duration = Duration::from_millis(1200);
 const COPY_LIMIT: Duration = Duration::from_millis(900);
 const POLL: Duration = Duration::from_millis(8);
-// Some apps publish plain text first and rich formats a frame or two later.
-// This delay applies only to the Ctrl+C fallback, never to direct selections.
-const COPY_SETTLE: Duration = Duration::from_millis(60);
 
 fn window_class(hwnd: HWND) -> Result<String, Outcome> {
     let mut name = [0u16; 128];
@@ -202,81 +199,23 @@ impl Pending {
     fn verify_input(&self) -> Result<(), Outcome> {
         // Check while waiting, too. A later mouse move must not make an
         // intervening Ctrl+C or a new selection eligible again.
-        let pressed = copy_keys_active(true);
-        if pressed || !self.same_input(last_input(), mouse_motion) {
+        if copy_keys_active() || !self.same_input(last_input(), mouse_motion) {
             return Err(Outcome::Cancelled);
         }
         Ok(())
     }
 }
 
-fn copy_keys_active(include_recent: bool) -> bool {
+fn copy_keys_active() -> bool {
     // A complete second shortcut may fall within the same Windows tick.
-    // A positive transition bit can veto it, but a zero bit proves nothing:
-    // retain the independent input, focus, owner, text and sequence checks.
+    // A reported key transition can veto a copy. Keep checking the input
+    // timestamp, focus, owner and sequence independently.
     let mut active = false;
     for key in [VK_CONTROL, VK_C, VK_INSERT, VK_LBUTTON, VK_RBUTTON] {
         let state = unsafe { GetAsyncKeyState(i32::from(key)) };
-        active |= state < 0 || (include_recent && state & 1 != 0);
+        active |= state < 0 || state & 1 != 0;
     }
     active
-}
-
-struct FirstCopy {
-    owner: HWND,
-    text: String,
-    version: u32,
-}
-
-impl FirstCopy {
-    fn confirm(&self, owner: HWND, text: &str, same_input: bool) -> Result<(), Outcome> {
-        if !same_input || owner != self.owner || text != self.text {
-            return Err(Outcome::Cancelled);
-        }
-        Ok(())
-    }
-
-    // Never keep the clipboard locked while waiting. Once a valid reply
-    // arrives, pressing Ctrl in preparation for paste cannot invalidate it.
-    // New input does, however, rule out adopting any subsequent write.
-    fn settle(
-        self,
-        pending: &Pending,
-        guard: &mut Guard,
-        current: impl Fn() -> Result<(), Outcome>,
-    ) -> Result<String, Outcome> {
-        let received = Instant::now();
-        let mut same_input = true;
-        loop {
-            thread::sleep(POLL);
-            current()?;
-            same_input = same_input && pending.verify_input().is_ok();
-            if received.elapsed() < COPY_SETTLE {
-                continue;
-            }
-            if sequence() == self.version {
-                guard.version = self.version;
-                break;
-            }
-            if !same_input || pending.started.elapsed() >= COPY_LIMIT {
-                return Err(Outcome::Cancelled);
-            }
-            let Some(lock) = Open::acquire(null_mut()) else {
-                continue;
-            };
-            let owner = unsafe { GetClipboardOwner() };
-            if owner != self.owner {
-                return Err(Outcome::Cancelled);
-            }
-            pending.check_source(Instant::now(), process(owner), guard.target)?;
-            let (text, version) = snapshot(sequence, || read_text(&lock))?;
-            self.confirm(owner, &text, pending.verify_input().is_ok())?;
-            guard.version = version;
-            break;
-        }
-        guard.validate()?;
-        Ok(self.text)
-    }
 }
 
 pub(super) fn copy(
@@ -343,7 +282,7 @@ pub(super) fn copy(
         )
     })?;
     // Establish a baseline after our own key batch.
-    copy_keys_active(false);
+    let _ = copy_keys_active();
     // Windows can record the input on the next tick, or finish processing
     // the batch after SendInput returns. Never widen this to a time range.
     let pending = Pending {
@@ -369,12 +308,11 @@ pub(super) fn copy(
             drop(lock);
             pending.verify_input()?;
             current()?;
-            return FirstCopy {
-                owner,
-                text,
-                version,
-            }
-            .settle(&pending, guard, current);
+            // Only this copy is eligible. A later clipboard write wins,
+            // even if the same window copies identical text.
+            guard.version = version;
+            guard.validate()?;
+            return Ok(text);
         }
         thread::sleep(POLL);
     }
@@ -418,29 +356,6 @@ mod tests {
                 Err(Outcome::Cancelled)
             );
         }
-    }
-
-    #[test]
-    fn a_rich_copy_can_only_republish_the_exact_original_from_the_same_window() {
-        let owner = std::ptr::without_provenance_mut(10);
-        let copy = FirstCopy {
-            owner,
-            text: "제목\n- 링크\n- 목록".into(),
-            version: 17,
-        };
-        assert_eq!(copy.confirm(owner, &copy.text, true), Ok(()));
-        assert_eq!(
-            copy.confirm(owner, &copy.text, false),
-            Err(Outcome::Cancelled)
-        );
-        assert_eq!(
-            copy.confirm(owner, "다른\n원문", true),
-            Err(Outcome::Cancelled)
-        );
-        assert_eq!(
-            copy.confirm(null_mut(), &copy.text, true),
-            Err(Outcome::Cancelled)
-        );
     }
 
     #[test]

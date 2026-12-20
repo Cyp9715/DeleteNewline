@@ -2,8 +2,7 @@
 
 ## 4.0.3 — 2026-12-20
 
-- Keep hotkey transformations working when the mouse moves while an app copies selected text.
-- Prevent a second copy of the same selection from overwriting the result. Preserve separate **Ctrl+C** copies.
+- Fixed an intermittent issue where moving the mouse during a hotkey operation could leave the selected text unchanged.
 
 ## 4.0.2 — 2026-12-20
 
