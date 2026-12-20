@@ -14,6 +14,15 @@ mod library;
 mod scrollbar;
 use scrollbar::scrollbar;
 
+// The native caption and the editor share the same background and text.
+pub(super) fn surface_colors(dark: bool) -> (u32, u32) {
+    if dark {
+        (0x282828, 0xf7f7f7)
+    } else {
+        (fluent::NEUTRAL_BACKGROUND_4, fluent::NEUTRAL_FOREGROUND_1)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     bg: Hsla,
@@ -43,12 +52,13 @@ impl Palette {
 
     fn for_mode(dark: bool) -> Self {
         let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        let (bg, ink) = surface_colors(dark);
         let primary = color(fluent::BRAND_BACKGROUND, 0x60cdff);
         Self {
-            bg: color(fluent::NEUTRAL_BACKGROUND_4, 0x282828),
+            bg: rgb(bg).into(),
             on_primary: color(fluent::NEUTRAL_BACKGROUND_1, 0x202020),
             panel: color(fluent::NEUTRAL_BACKGROUND_1, 0x1f1f1f),
-            ink: color(fluent::NEUTRAL_FOREGROUND_1, 0xf7f7f7),
+            ink: rgb(ink).into(),
             muted: color(fluent::NEUTRAL_FOREGROUND_2, 0xb4b4b4),
             border: color(fluent::NEUTRAL_STROKE_1, 0x363636),
             hover: color(fluent::NEUTRAL_BACKGROUND_3_HOVER, 0x383838),

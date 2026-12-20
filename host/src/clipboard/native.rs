@@ -1,10 +1,6 @@
-//! One bounded Copy request for apps whose UI Automation provider does not
-//! expose the selection. No hooks, permanent timers or clipboard subscription.
+//! One bounded Ctrl+C request. No hooks, idle polling or clipboard subscription.
 use super::{Guard, Open, Outcome, UNICODE, sequence};
-use crate::{
-    keys::Key,
-    selection::{MAX_UNITS, Target},
-};
+use crate::keys::Key;
 use std::{
     ptr::null_mut,
     sync::atomic::{AtomicU64, Ordering},
@@ -20,6 +16,44 @@ use windows_sys::Win32::{
 const RELEASE_LIMIT: Duration = Duration::from_millis(1200);
 const COPY_LIMIT: Duration = Duration::from_millis(900);
 const POLL: Duration = Duration::from_millis(8);
+const MAX_UNITS: usize = 32 * 1024 * 1024;
+
+// Handles are identity tokens only. Never dereference or own them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Target {
+    pub window: usize,
+    pub focus: usize,
+    pub pid: u32,
+}
+
+impl Target {
+    pub fn current() -> Option<Self> {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let window = GetForegroundWindow();
+            let pid = process(window)?;
+            if GetGUIThreadInfo(0, &mut info) == 0
+                || info.hwndActive != window
+                || info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE) != 0
+            {
+                return None;
+            }
+            Some(Self {
+                window: window as usize,
+                // Custom-drawn windows can route input to the top level.
+                focus: if info.hwndFocus.is_null() {
+                    window
+                } else {
+                    info.hwndFocus
+                } as usize,
+                pid,
+            })
+        }
+    }
+}
 
 fn window_class(hwnd: HWND) -> Result<String, Outcome> {
     let mut name = [0u16; 128];
@@ -30,7 +64,7 @@ fn window_class(hwnd: HWND) -> Result<String, Outcome> {
     Ok(String::from_utf16_lossy(&name[..n as usize]))
 }
 
-fn check_control(class: &str, style: i32, reason: Outcome) -> Result<(), Outcome> {
+fn check_control(class: &str, style: i32) -> Result<(), Outcome> {
     // Ctrl+C is a break signal in a console without a selection.
     if matches!(
         class,
@@ -38,13 +72,11 @@ fn check_control(class: &str, style: i32, reason: Outcome) -> Result<(), Outcome
     ) {
         return Err(Outcome::Unavailable);
     }
-    if class.eq_ignore_ascii_case("edit") || class.to_ascii_lowercase().starts_with("richedit") {
-        if style & ES_PASSWORD != 0 {
-            return Err(Outcome::Protected);
-        }
-        if reason == Outcome::Empty {
-            return Err(Outcome::Empty);
-        }
+    if style & ES_PASSWORD != 0
+        && (class.eq_ignore_ascii_case("edit")
+            || class.to_ascii_lowercase().starts_with("richedit"))
+    {
+        return Err(Outcome::Protected);
     }
     Ok(())
 }
@@ -143,7 +175,7 @@ fn read_text(_lock: &Open) -> Result<String, Outcome> {
             return Err(Outcome::Unavailable);
         }
         let count = GlobalSize(handle) / size_of::<u16>();
-        if count > MAX_UNITS as usize + 1 {
+        if count > MAX_UNITS + 1 {
             return Err(Outcome::TooLarge);
         }
         let data = GlobalLock(handle).cast::<u16>();
@@ -218,20 +250,13 @@ fn copy_keys_active() -> bool {
     active
 }
 
-pub(super) fn copy(
-    guard: &mut Guard,
-    key: Key,
-    generation: &AtomicU64,
-    reason: Outcome,
-) -> Result<String, Outcome> {
+pub(super) fn copy(guard: &mut Guard, key: Key, generation: &AtomicU64) -> Result<String, Outcome> {
     let target = guard.target;
     let check = |hwnd: usize| {
         let hwnd = hwnd as HWND;
-        check_control(
-            &window_class(hwnd)?,
-            unsafe { GetWindowLongW(hwnd, GWL_STYLE) },
-            reason,
-        )
+        check_control(&window_class(hwnd)?, unsafe {
+            GetWindowLongW(hwnd, GWL_STYLE)
+        })
     };
     check(target.window)?;
     if target.focus != target.window {
@@ -256,10 +281,11 @@ pub(super) fn copy(
         VK_C,
         key.key as u16,
     ];
-    while held
-        .iter()
-        .any(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) < 0 })
-    {
+    let keys_held = || {
+        held.iter()
+            .any(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) < 0 })
+    };
+    while keys_held() {
         current()?;
         guard.validate()?;
         if guard.started.elapsed() >= RELEASE_LIMIT {
@@ -294,7 +320,7 @@ pub(super) fn copy(
     loop {
         current()?;
         if pending.started.elapsed() >= COPY_LIMIT {
-            return Err(reason);
+            return Err(Outcome::Unavailable);
         }
         pending.verify_input()?;
         // Ownership is only meaningful once the writer has closed the
@@ -386,17 +412,24 @@ mod tests {
     #[test]
     fn protected_controls_and_console_interrupts_are_excluded() {
         for class in ["Edit", "RICHEDIT50W", "RichEditD2DPT"] {
-            assert_eq!(
-                check_control(class, ES_PASSWORD, Outcome::Unavailable),
-                Err(Outcome::Protected)
-            );
-            assert_eq!(check_control(class, 0, Outcome::Empty), Err(Outcome::Empty));
+            assert_eq!(check_control(class, ES_PASSWORD), Err(Outcome::Protected));
+            assert!(check_control(class, 0).is_ok());
         }
-        for class in ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"] {
-            assert!(check_control(class, 0, Outcome::Unavailable).is_err());
+        for class in [
+            "ConsoleWindowClass",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "PuTTY",
+            "mintty",
+        ] {
+            assert_eq!(check_control(class, 0), Err(Outcome::Unavailable));
         }
-        // A web or canvas editor can have a selection outside its UIA proxy.
-        assert!(check_control("Chrome_RenderWidgetHostHWND", 0, Outcome::Empty).is_ok());
+        for class in [
+            "Chrome_RenderWidgetHostHWND",
+            "MozillaWindowClass",
+            "OpusApp",
+        ] {
+            assert!(check_control(class, 0).is_ok());
+        }
     }
 
     #[test]

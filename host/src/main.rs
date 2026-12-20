@@ -12,8 +12,6 @@ mod menu_mask;
 #[cfg(windows)]
 mod os;
 #[cfg(windows)]
-mod selection;
-#[cfg(windows)]
 mod skills;
 #[cfg(windows)]
 mod toast;
@@ -59,7 +57,10 @@ fn start() -> Result<i32> {
     }
     #[cfg(windows)]
     if args.iter().any(|a| a == "--init-settings") {
-        data::Settings::install_starter(&os::directory()?.join("Settings.json"))?;
+        let created = data::Settings::install_starter(&os::directory()?.join("Settings.json"))?;
+        if created && args.iter().any(|a| a == "--enable-startup") && !os::packaged() {
+            os::register_msi_startup()?;
+        }
         return Ok(0);
     }
     #[cfg(windows)]
@@ -113,27 +114,39 @@ fn main() -> ExitCode {
     }
 }
 
-// A startup failure can occur before a Host exists. Read only the locale
-// on this error path, without initializing or repairing the settings file.
+// A startup failure can occur before a Host exists. Read only the notification
+// preferences on this path, without initializing or repairing the settings file.
 #[cfg(windows)]
-fn startup_is_korean() -> bool {
-    #[derive(serde::Deserialize)]
-    struct Language {
-        #[serde(rename = "Localization")]
-        tag: String,
+fn startup_preferences() -> (bool, data::NotificationMode) {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, rename_all = "PascalCase")]
+    struct Preferences {
+        localization: Option<String>,
+        notification: Option<bool>,
+        notification_sound: bool,
     }
     let saved = os::directory()
         .ok()
         .and_then(|dir| std::fs::read(dir.join("Settings.json")).ok())
         .and_then(|raw| {
-            serde_json::from_slice::<Language>(raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw))
-                .ok()
-        });
-    match saved.as_ref().map(|lang| lang.tag.as_str()) {
+            serde_json::from_slice::<Preferences>(
+                raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw),
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+    let ko = match saved.localization.as_deref() {
         Some("ko-KR") => true,
         Some("en-US") => false,
         _ => os::language() == "ko-KR",
-    }
+    };
+    (
+        ko,
+        data::NotificationMode::from_flags(
+            saved.notification.unwrap_or(true),
+            saved.notification_sound,
+        ),
+    )
 }
 
 #[cfg(windows)]
@@ -147,9 +160,10 @@ fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(error) => {
                 if gui {
-                    let message = messages::display(&error, startup_is_korean(), messages::STARTUP);
+                    let (ko, mode) = startup_preferences();
+                    let message = messages::display(&error, ko, messages::STARTUP);
                     // No tray window exists yet. Submit before leaving the COM apartment.
-                    let _ = toast::Notice::App(&message).show();
+                    let _ = toast::Notice::App(&message).show(mode);
                 } else {
                     eprintln!("{error:#}")
                 }

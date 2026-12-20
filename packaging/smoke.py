@@ -54,7 +54,7 @@ def transport(port):
 
     version = rpc(port, "initialize", {"protocolVersion": "unknown"})
     assert version["protocolVersion"] == "2025-11-25"
-    assert version["serverInfo"]["version"].startswith("4.0.3")
+    assert version["serverInfo"]["version"].startswith("4.0.4")
     assert call(b"{", status=400)["error"]["code"] == -32700
     assert call(encoded({"jsonrpc": "2.0", "method": "notifications/initialized"}), status=202) is None
     call(None, status=405, method="GET")
@@ -175,8 +175,17 @@ def first_install(exe, folder):
     # The MSI setup action must work before the first desktop launch.
     run("--init-settings")
     saved = settings.read_bytes()
-    profiles = json.loads(saved)["RegexCollection"]
+    defaults = json.loads(saved)
+    assert defaults["Notification"] is True and defaults["NotificationSound"] is False
+    assert defaults["StartOnTray"] is False and defaults["TopMost"] is False
+    assert defaults["AppBackgroundRequestedTheme"] == "Dark"
+    assert defaults["McpEnabled"] is True and defaults["McpPort"] == 39333
+    region = ctypes.create_unicode_buffer(4)
+    ctypes.windll.kernel32.GetUserDefaultGeoName(region, len(region))
+    assert defaults["Localization"] == ("ko-KR" if region.value == "KR" else "en-US")
+    profiles = defaults["RegexCollection"]
     assert len(profiles) == 1
+    assert profiles[0]["HotkeyName"] == ("줄바꿈 정리" if region.value == "KR" else "Remove line breaks")
     assert profiles[0]["Hotkey"] == {"Modifiers": 2, "Key": 112}
     assert profiles[0]["RegexChain"]["ChainItems"] == [{"RegexExpression": r"\R+", "Replace": " "}]
     source = "첫째\r\n둘째\n\n셋째\r넷째\u2028\u2029다섯째\v\f\u0085끝  📚"
@@ -187,7 +196,7 @@ def first_install(exe, folder):
         settings.write_bytes(existing)
         run("--init-settings")
         assert settings.read_bytes() == existing
-    print("Fresh install creates one Alt+F1 preset. Setup preserves every existing settings file.")
+    print("Fresh install defaults and regional Alt+F1 preset passed. Existing settings preserved.")
 
 
 def skill_delivery(exe, folder):
@@ -267,6 +276,7 @@ def smoke(exe, folder):
         transport(port)
         assert json.loads(settings.read_bytes())["McpEnabled"] is True
         assert tool("get_app_settings")["Theme"] == "Dark"
+        assert tool("get_app_settings")["NotificationSound"] is False
         tools = {t["name"]: t for t in rpc(port, "tools/list", {})["tools"]}
         assert len(tools) == 16
         assert "hotkey" not in tools["upsert_regex_profile"]["inputSchema"]["properties"]
@@ -398,6 +408,7 @@ def smoke(exe, folder):
         updated = tool("set_app_setting", key="Theme", value="Light", expectedRevision=settings_revision)
         tool("set_app_setting", fail=True, key="Theme", value="Dark", expectedRevision=settings_revision)
         assert tool("get_app_settings")["revision"] == updated["revision"]
+        tool("set_app_setting", key="NotificationSound", value=True, expectedRevision=updated["revision"])
         prior_session = tool("get_regex_profiles", summary=True)["revision"]
         print("Concurrent creates, per-rule edits, rejected writes and profile deletion passed.")
         print(f"{len(tools)} MCP tools. Unicode, ambiguity, group membership, CLI parity and read-only use passed.")
@@ -416,6 +427,23 @@ def smoke(exe, folder):
         assert tool("apply_regex_profile", **request)["output"] == "자료 검증 📚"
         assert tool("get_regex_groups")["groups"][0]["description"] == description
         assert tool("get_app_settings")["Theme"] == "Light"
+        restored_settings = tool("get_app_settings")
+        assert restored_settings["NotificationSound"] is True and restored_settings["Notification"] is False
+        assert restored_settings["NotificationMode"] == "Off"
+        tool("set_app_setting", key="NotificationSound", value=False, expectedRevision=restored_settings["revision"])
+        assert json.loads(settings.read_bytes())["NotificationSound"] is False
+        current = tool("get_app_settings")
+        for mode, enabled, sound in (("Sound", True, True), ("Off", False, False), ("Silent", True, False)):
+            update = tool("set_app_setting", key="NotificationMode", value=mode,
+                          expectedRevision=current["revision"])
+            current = tool("get_app_settings")
+            assert current["revision"] == update["revision"] and current["NotificationMode"] == mode
+            for snapshot in (current, json.loads(settings.read_bytes())):
+                assert snapshot["Notification"] is enabled and snapshot["NotificationSound"] is sound
+        tool("set_app_setting", fail=True, key="NotificationMode", value="invalid",
+             expectedRevision=current["revision"])
+        assert tool("get_app_settings") == current
+        print("Legacy notification preferences, all three modes and rejected updates passed.")
         tool("set_app_setting", key="Theme", value="Default")
         assert json.loads(settings.read_bytes())["AppBackgroundRequestedTheme"] == "Default"
         print("Dark by default, Light on restart and System preference saved.")

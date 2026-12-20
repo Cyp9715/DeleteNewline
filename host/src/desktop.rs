@@ -3,7 +3,7 @@
 use crate::{
     agent,
     clipboard::{self, Clipboard, Outcome},
-    data::{Profile, Settings},
+    data::{NotificationMode, Profile, Settings},
     editor,
     editor_process::Editor,
     keys::Key,
@@ -11,7 +11,7 @@ use crate::{
     messages::{self, Text},
     os,
     toast::Notice,
-    window::{self, Window},
+    window::{self, TrayAction, Window},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -135,7 +135,8 @@ impl Host {
         Ok(())
     }
     fn shortcut_result(&self, notice: Option<(Arc<Profile>, Outcome)>) {
-        if self.settings.notification
+        let mode = self.settings.notification_mode();
+        if mode != NotificationMode::Off
             && !self.exiting
             && let Some((p, outcome)) = notice
         {
@@ -145,7 +146,7 @@ impl Host {
                 title: outcome.title(ko),
                 detail: &outcome.detail(&p, ko),
             }
-            .show();
+            .show(mode);
         }
     }
     fn send(&self, value: Value) {
@@ -302,7 +303,7 @@ impl Host {
                         "The editor closed unexpectedly. Reopen it from the tray.",
                         "편집기가 예기치 않게 닫혔습니다. 트레이에서 다시 열어 주세요.",
                     ))
-                    .show();
+                    .show(self.settings.notification_mode());
                 }
             }
             Event::Rpc {
@@ -327,6 +328,13 @@ impl Host {
         self.clipboard.clear();
         self.send(json!({"kind":"shutdown"}));
     }
+    fn tray_setting(&mut self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut next = (*self.settings).clone();
+        change(&mut next);
+        self.commit(next, None)?;
+        self.state(None);
+        Ok(())
+    }
     fn message(&mut self, msg: MSG) -> Result<()> {
         match msg.message {
             window::WAKE => {
@@ -342,8 +350,7 @@ impl Host {
             WM_CLOSE => self.exit(),
             WM_HOTKEY if !self.exiting => {
                 if let Some(p) = self.window.lookup(&self.settings, msg.wParam as i32) {
-                    // Do this before selection lookup. Alt may be released while
-                    // the target application is still responding to UI Automation.
+                    // Mask Alt/Win before the worker waits for key release.
                     crate::menu_mask::suppress(p.hotkey);
                     let notice = self
                         .clipboard
@@ -375,19 +382,15 @@ impl Host {
             window::TRAY if msg.lParam as u32 == WM_LBUTTONDBLCLK => self.show(true)?,
             window::TRAY if msg.lParam as u32 == WM_RBUTTONUP => {
                 match self.window.menu(&self.settings) {
-                    1 => self.show(true)?,
-                    action @ (2 | 3) => {
-                        let mut next = (*self.settings).clone();
-                        if action == 2 {
-                            next.notification = !next.notification
-                        } else {
-                            next.set_mcp(!next.mcp_enabled())
-                        }
-                        self.commit(next, None)?;
-                        self.state(None);
+                    Some(TrayAction::Open) => self.show(true)?,
+                    Some(TrayAction::Notifications(mode)) => {
+                        self.tray_setting(|s| s.set_notification_mode(mode))?;
                     }
-                    4 => self.exit(),
-                    _ => {}
+                    Some(TrayAction::ToggleMcp) => {
+                        self.tray_setting(|s| s.set_mcp(!s.mcp_enabled()))?
+                    }
+                    Some(TrayAction::Exit) => self.exit(),
+                    None => {}
                 }
             }
             _ => {}
@@ -449,7 +452,8 @@ pub fn run(dir: &Path, show: bool) -> Result<()> {
                     "MCP will retry on next launch.",
                     "다음 실행 시 MCP 연결을 다시 시도합니다.",
                 );
-                let _ = Notice::App(&format!("{error} {retry}")).show();
+                let _ = Notice::App(&format!("{error} {retry}"))
+                    .show(host.settings.notification_mode());
             }
         }
     }
@@ -466,7 +470,7 @@ pub fn run(dir: &Path, show: bool) -> Result<()> {
             "Some shortcuts could not be registered.",
             "일부 단축키를 등록할 수 없습니다.",
         ))
-        .show();
+        .show(host.settings.notification_mode());
     }
     while let Some(msg) = host.window.next()? {
         if let Err(e) = host.message(msg) {
@@ -475,7 +479,7 @@ pub fn run(dir: &Path, show: bool) -> Result<()> {
                 host.settings.ko(),
                 messages::REQUEST,
             ))
-            .show();
+            .show(host.settings.notification_mode());
         }
         if host.exiting && host.editor.is_none() {
             break;

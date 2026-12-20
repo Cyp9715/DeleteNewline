@@ -209,6 +209,10 @@ impl Editor {
         cx.observe_window_appearance(window, |s, w, cx| {
             if s.settings.theme == "Default" {
                 s.apply_theme(w, cx);
+            } else {
+                // GPUI resets the native frame to the OS appearance even
+                // when the editor has an explicit light or dark preference.
+                platform::titlebar(w, Theme::global(cx).mode.is_dark());
             }
         })
         .detach();
@@ -298,6 +302,7 @@ impl Editor {
         theme.font_size = px(14.);
         theme.radius = px(6.);
         let dark = theme.mode.is_dark();
+        platform::titlebar(w, dark);
         // The input element paints its own text, including placeholders and
         // read-only results. Keep these in sync with the page palette.
         if !dark {

@@ -16,6 +16,8 @@ Install or update Delete Newline through the [Microsoft Store](https://apps.micr
 2. Select a few lines of text in another app. Press **Alt+F1** and release the keys.
 3. Press **Ctrl+V** where you want the result. Each run of line breaks becomes one space. The original selection stays in place until you paste over it.
 
+After the first launch, new installations start with Windows and show shortcut notifications silently. Change either preference under **Settings → General**.
+
 If the shortcut appears in red, double-click the profile and choose another combination under **Shortcut settings**. Some apps restrict access to selected text or copying. You can also paste the text into **Test regex chain** and copy the result from the lower box.
 
 ## Create a profile

@@ -167,6 +167,24 @@ impl Profile {
     }
 }
 
+// Keep the two original settings on disk. An older client can disable
+// notifications while retaining its preferred sound for when it reenables them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum NotificationMode {
+    Off,
+    Silent,
+    Sound,
+}
+impl NotificationMode {
+    pub fn from_flags(enabled: bool, sound: bool) -> Self {
+        match (enabled, sound) {
+            (false, _) => Self::Off,
+            (true, false) => Self::Silent,
+            (true, true) => Self::Sound,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
@@ -182,6 +200,7 @@ pub struct Settings {
     #[serde(rename = "RegexGroups", deserialize_with = "nullable")]
     pub groups: Vec<Group>,
     pub notification: bool,
+    pub notification_sound: bool,
     pub start_on_tray: bool,
     pub top_most: bool,
     #[serde(rename = "AppBackgroundRequestedTheme")]
@@ -206,6 +225,7 @@ impl Default for Settings {
             profiles: vec![],
             groups: vec![],
             notification: true,
+            notification_sound: false,
             start_on_tray: false,
             top_most: false,
             theme: "Dark".into(),
@@ -249,6 +269,13 @@ pub fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 impl Settings {
+    pub fn notification_mode(&self) -> NotificationMode {
+        NotificationMode::from_flags(self.notification, self.notification_sound)
+    }
+    pub fn set_notification_mode(&mut self, mode: NotificationMode) {
+        self.notification = mode != NotificationMode::Off;
+        self.notification_sound = mode == NotificationMode::Sound;
+    }
     pub fn mcp_enabled(&self) -> bool {
         self.mcp && !self.mcp_unavailable
     }
@@ -566,11 +593,12 @@ impl Settings {
     // Make the preset available to the CLI immediately after a fresh MSI
     // install. Never replace a catalog, even if the app starts during setup.
     #[cfg(windows)]
-    pub fn install_starter(path: &Path) -> Result<()> {
-        if !path.try_exists()? {
-            Self::first_run().save_with(path, crate::platform::publish_new)?;
+    pub fn install_starter(path: &Path) -> Result<bool> {
+        if path.try_exists()? {
+            return Ok(false);
         }
-        Ok(())
+        Self::first_run().save_with(path, crate::platform::publish_new)?;
+        Ok(true)
     }
 
     pub fn load(path: &Path, initialize: bool) -> Result<(Self, bool)> {
@@ -614,6 +642,7 @@ impl Settings {
                     | "StarterVersion"
                     | "RegexGroups"
                     | "Notification"
+                    | "NotificationSound"
                     | "StartOnTray"
                     | "TopMost"
                     | "AppBackgroundRequestedTheme"
@@ -652,6 +681,7 @@ impl Settings {
         let mut any = v.get("RegexCollection").is_some() || v.get("RegexGroups").is_some();
         for key in [
             "Notification",
+            "NotificationSound",
             "StartOnTray",
             "TopMost",
             "AppBackgroundRequestedTheme",
@@ -707,6 +737,20 @@ impl Settings {
                 self.port = n;
             }
             "notification" | "enablenotification" => self.notification = boolean()?,
+            "notificationsound" => self.notification_sound = boolean()?,
+            "notificationmode" => {
+                let mode = match text()?.as_str() {
+                    "off" => NotificationMode::Off,
+                    "silent" => NotificationMode::Silent,
+                    "sound" => NotificationMode::Sound,
+                    _ => bail!(Text(
+                        "Invalid notification mode.",
+                        "알림 방식이 올바르지 않습니다."
+                    )),
+                };
+                self.set_notification_mode(mode);
+                return Ok(json!(mode));
+            }
             "startontray" | "enablestartontray" => self.start_on_tray = boolean()?,
             "topmost" | "enabletopmost" => self.top_most = boolean()?,
             "startuptask" | "enablestartuptask" => self.startup = boolean()?,
@@ -736,7 +780,9 @@ impl Settings {
     pub fn settings_dto(&self) -> Value {
         json!({"McpEnabled":self.mcp_enabled(),"McpPort":self.port,"McpEndpoint":format!("http://127.0.0.1:{}/mcp",self.port),
             "McpTextEndpoint":format!("http://127.0.0.1:{}/mcp/text",self.port),
-            "Notification":self.notification,"StartOnTray":self.start_on_tray,"TopMost":self.top_most,"Theme":self.theme,
+            "Notification":self.notification,"NotificationSound":self.notification_sound,
+            "NotificationMode":self.notification_mode(),
+            "StartOnTray":self.start_on_tray,"TopMost":self.top_most,"Theme":self.theme,
             "Language":self.language,"StartupTaskSupported":cfg!(windows),"StartupTask":self.startup,
             "AvailableLanguages":[{"tag":"en-US","displayName":"English"},{"tag":"ko-KR","displayName":"한국어"}]})
     }
@@ -920,7 +966,7 @@ mod tests {
                 crate::platform::publish_new(temp, path)
             })
             .unwrap_err();
-        Settings::install_starter(&file).unwrap();
+        assert!(!Settings::install_starter(&file).unwrap());
         assert_eq!(fs::read(&file).unwrap(), b"{}");
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
@@ -1014,12 +1060,69 @@ mod tests {
     }
 
     #[test]
+    fn notification_mode_updates_both_flags_and_rejects_invalid_values_atomically() {
+        let mut s = Settings::default();
+        assert_eq!(s.notification_mode(), NotificationMode::Silent);
+        for (name, visible, sound) in [
+            ("Sound", true, true),
+            ("Off", false, false),
+            ("Silent", true, false),
+        ] {
+            assert_eq!(s.setting("NotificationMode", &json!(name)).unwrap(), name);
+            let saved = serde_json::to_value(&s).unwrap();
+            assert!(saved.get("NotificationMode").is_none());
+            assert_eq!(saved["Notification"], visible);
+            assert_eq!(saved["NotificationSound"], sound);
+            let restored: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.settings_dto()["NotificationMode"], name);
+        }
+        for invalid in [json!("on"), json!(true), Value::Null] {
+            assert!(s.setting("NotificationMode", &invalid).is_err());
+            assert_eq!(s.notification_mode(), NotificationMode::Silent);
+        }
+    }
+
+    #[test]
+    fn legacy_disabled_notifications_retain_sound_without_enabling_it() {
+        let mut s: Settings =
+            serde_json::from_str(r#"{"Notification":false,"NotificationSound":true}"#).unwrap();
+        assert_eq!(s.notification_mode(), NotificationMode::Off);
+        assert!(s.notification_sound);
+        s.setting("Notification", &json!(true)).unwrap();
+        assert_eq!(s.notification_mode(), NotificationMode::Sound);
+        s.setting("NotificationSound", &json!(false)).unwrap();
+        assert_eq!(s.notification_mode(), NotificationMode::Silent);
+    }
+
+    #[test]
+    fn notification_sound_is_independent_and_old_files_keep_the_preference() {
+        let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let old = br#"{"Notification":true,"McpEnabled":true}"#;
+        let (mut settings, dirty) = Settings::decode(old, true).unwrap();
+        assert!(!dirty && settings.notification && !settings.notification_sound);
+        settings.setting("NotificationSound", &json!(true)).unwrap();
+        settings.save(&file).unwrap();
+        let (saved, dirty) = Settings::load(&file, true).unwrap();
+        assert!(!dirty && saved.notification && saved.notification_sound);
+        assert!(
+            Settings::default()
+                .import(&file)
+                .unwrap()
+                .notification_sound
+        );
+        fs::write(&file, old).unwrap();
+        assert!(saved.import(&file).unwrap().notification_sound);
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn import_rejects_duplicates_and_partial_updates() {
         let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let s = Settings::default();
         for bad in [
             r#"{"McpPort":1234,"McpPort":1235}"#,
             r#"{"Notification":false,"McpPort":0}"#,
+            r#"{"Notification":false,"NotificationSound":"false"}"#,
             r#"{"RegexCollection":[null]}"#,
             r#"{"RegexGroups":[{"Id":"00000000-0000-0000-0000-000000000000","Name":"x"}]}"#,
         ] {

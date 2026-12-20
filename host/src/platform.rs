@@ -10,25 +10,23 @@ pub fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 
 #[cfg(windows)]
 pub fn language() -> &'static str {
-    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-    // Read the preferred UI languages without loading the WinRT
-    // globalization component on each unpackaged tray startup.
-    let mut names = [0u16; 1024];
-    let mut size = names.len() as u32;
-    let mut count = 0;
-    if unsafe {
-        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size)
-    } != 0
-    {
-        for name in names.split(|&c| c == 0).take(count as usize) {
-            match String::from_utf16_lossy(name).split('-').next() {
-                Some("ko") => return "ko-KR",
-                Some("en") => return "en-US",
-                _ => {}
-            }
-        }
+    use windows_sys::Win32::Globalization::GetUserDefaultGeoName;
+    // Windows Country or region can differ from the display language.
+    // Allow two ISO letters or three M.49 digits plus the terminator.
+    let mut region = [0u16; 4];
+    if unsafe { GetUserDefaultGeoName(region.as_mut_ptr(), region.len() as i32) } == 0 {
+        return "en-US";
     }
-    "en-US"
+    language_for_region(region)
+}
+
+#[cfg(any(windows, test))]
+fn language_for_region(region: [u16; 4]) -> &'static str {
+    if region == [b'K' as u16, b'R' as u16, 0, 0] {
+        "ko-KR"
+    } else {
+        "en-US"
+    }
 }
 
 #[cfg(not(windows))]
@@ -91,4 +89,26 @@ pub(crate) fn replace(temp: &Path, path: &Path) -> io::Result<()> {
         fs::rename(temp, path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_south_korea_defaults_to_korean() {
+        for (code, expected) in [
+            ("KR", "ko-KR"),
+            ("KP", "en-US"),
+            ("US", "en-US"),
+            ("001", "en-US"),
+            ("", "en-US"),
+        ] {
+            let mut region = [0u16; 4];
+            for (i, unit) in code.encode_utf16().enumerate() {
+                region[i] = unit;
+            }
+            assert_eq!(language_for_region(region), expected);
+        }
+    }
 }

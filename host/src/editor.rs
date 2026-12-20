@@ -107,7 +107,9 @@ pub fn state_message(s: &Settings, focus: Option<u64>, failed: impl Fn(Key) -> b
         profiles,
         groups,
         settings: json!({"ko":s.ko(),"theme":s.theme,"top":s.top_most,"tray":s.start_on_tray,
-            "startup":s.startup,"notify":s.notification,"mcp":s.mcp_enabled(),"port":s.port}),
+            "startup":s.startup,"notify":s.notification,"notificationSound":s.notification_sound,
+            "notificationMode":s.notification_mode(),
+            "mcp":s.mcp_enabled(),"port":s.port}),
     }
 }
 
@@ -222,6 +224,33 @@ pub fn change(s: &mut Settings, op: &str, a: &Value) -> Result<Edit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_mode_roundtrips_between_editor_and_agent() {
+        let mut s = Settings::default();
+        change(
+            &mut s,
+            "setting",
+            &json!({"key":"NotificationMode","value":"Off"}),
+        )
+        .unwrap();
+        let settings = crate::agent::read(&s, "get_app_settings", &json!({})).unwrap();
+        assert_eq!(settings["NotificationMode"], "Off");
+        assert_eq!(settings["Notification"], false);
+        assert_eq!(settings["NotificationSound"], false);
+        let result = crate::agent::change(
+            &mut s,
+            "set_app_setting",
+            &json!({"key":"NotificationMode","value":"Sound","expectedRevision":settings["revision"]}),
+        )
+        .unwrap();
+        assert_eq!(result["settings"]["NotificationMode"], "Sound");
+        let msg = state(&s, None, |_| false);
+        assert_eq!(msg["settings"]["notificationMode"], "Sound");
+        assert_eq!(msg["settings"]["notify"], true);
+        assert_eq!(msg["settings"]["notificationSound"], true);
+    }
+
     #[test]
     fn queued_state_shares_an_immutable_profile_until_serialized() {
         let mut s = Settings::default();

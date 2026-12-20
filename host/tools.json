@@ -194,7 +194,7 @@
     {
       "name": "get_app_settings",
       "title": "Read application settings",
-      "description": "Read the current revision, theme, language, startup, tray, notifications and local MCP endpoints.",
+      "description": "Read the current revision, theme, language, startup, tray, notification mode and local MCP endpoints.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -690,15 +690,15 @@
         "properties": {
           "key": {
             "type": "string",
-              "description": "Theme, Language, Notification, StartOnTray, TopMost, StartupTask, McpEnabled or McpPort."
-            },
-            "expectedRevision": {
-              "type": "string",
-              "format": "uuid",
-              "description": "Use the revision returned by get_app_settings to avoid overwriting a newer change."
+            "description": "Theme, Language, NotificationMode, StartOnTray, TopMost, StartupTask, McpEnabled or McpPort. Legacy Notification and NotificationSound switches are also supported."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Use the revision returned by get_app_settings to avoid overwriting a newer change."
           },
           "value": {
-            "description": "Use Dark, Light or Default for Theme, en-US or ko-KR for Language, a boolean for switches, or an integer for the port.",
+            "description": "For NotificationMode use Off (hide shortcut results), Silent (show without sound, default) or Sound (show with sound). Use Dark, Light or Default for Theme, en-US or ko-KR for Language, a boolean for switches, or an integer for the port.",
             "oneOf": [
               {
                 "type": "boolean"

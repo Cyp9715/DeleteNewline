@@ -34,7 +34,7 @@
     <!-- Run only as the installing user. Preserve user-edited skill files. -->
     <CustomAction Id="InstallUserSkill" FileRef="HostExe" ExeCommand="--install-skill" Execute="deferred" Impersonate="yes" Return="ignore" />
     <!-- First install only. First desktop launch can also initialize missing settings. -->
-    <CustomAction Id="InitializeSettings" FileRef="HostExe" ExeCommand="--init-settings" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="InitializeSettings" FileRef="HostExe" ExeCommand="--init-settings --enable-startup" Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="RemoveLoginEntry" FileRef="HostExe" ExeCommand="--remove-login-entry" Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="InstallUserSkill" After="InstallFiles" Condition="NOT Installed AND NOT REMOVE" />

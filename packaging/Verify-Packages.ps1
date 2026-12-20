@@ -55,6 +55,11 @@ if (!$makePri) { throw 'Windows SDK MakePri is required.' }
 & $makePri.FullName dump /if "$msixDir\resources.pri" /of "$root\resources.xml" /dt detailed | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "MakePri dump failed ($LASTEXITCODE)." }
 $package = ([xml](Get-Content -LiteralPath "$msixDir\AppxManifest.xml" -Raw)).Package
+$startup = $package.Applications.Application.Extensions.Extension | Where-Object Category -eq 'windows.startupTask'
+if ($startup.StartupTask.TaskId -cne 'DeleteNewlineStartupTask' -or $startup.StartupTask.Enabled -cne 'true' -or
+    $startup.Parameters -cne '--startup') {
+    throw 'The Store package must enable the existing sign-in task on first launch.'
+}
 $logo = $package.Applications.Application.VisualElements.Square44x44Logo.Replace('\','/')
 $uri = "ms-resource://$($package.Identity.Name)/Files/$logo"
 $pri = [xml](Get-Content -LiteralPath "$root\resources.xml" -Raw)

@@ -37,14 +37,28 @@ pub fn directory() -> Result<PathBuf> {
             .join(r"CypSoft\DeleteNewline"),
     )
 }
-const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+#[cfg(not(test))]
+fn run_key() -> *const u16 {
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+}
+// Registry tests must never change the user's real sign-in configuration.
+#[cfg(test)]
+fn run_key() -> *const u16 {
+    static KEY: std::sync::LazyLock<Vec<u16>> = std::sync::LazyLock::new(|| {
+        wide(format!(
+            r"Software\DeleteNewlineTest-{}",
+            uuid::Uuid::new_v4()
+        ))
+    });
+    KEY.as_ptr()
+}
 const NAME: *const u16 = w!("CypSoft.DeleteNewline.GPUI");
 fn login_entry() -> Result<Option<String>> {
     let mut size = 0;
     unsafe {
         let err = RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN,
+            run_key(),
             NAME,
             RRF_RT_REG_SZ,
             null_mut(),
@@ -61,7 +75,7 @@ fn login_entry() -> Result<Option<String>> {
         let mut data = vec![0u16; size as usize / 2 + 1];
         let err = RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN,
+            run_key(),
             NAME,
             RRF_RT_REG_SZ,
             null_mut(),
@@ -79,6 +93,14 @@ fn login_entry() -> Result<Option<String>> {
 }
 fn task() -> Result<StartupTask> {
     Ok(StartupTask::GetAsync(&"DeleteNewlineStartupTask".into())?.get()?)
+}
+// Only a fresh MSI install calls this. Store registration is owned by the
+// package manifest, and upgrades keep the user's Windows startup preference.
+pub fn register_msi_startup() -> Result<()> {
+    if login_entry()?.is_none() {
+        set_startup(true)?;
+    }
+    Ok(())
 }
 pub fn startup() -> Result<bool> {
     if packaged() {
@@ -113,7 +135,7 @@ pub fn set_startup(enabled: bool) -> Result<()> {
         let mut key = null_mut();
         let e = RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            RUN,
+            run_key(),
             0,
             null(),
             0,
@@ -142,4 +164,28 @@ pub fn set_startup(enabled: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_msi_registers_the_executable_and_can_disable_it() -> Result<()> {
+        assert!(!packaged());
+        assert!(login_entry()?.is_none());
+        register_msi_startup()?;
+        assert!(startup()?);
+        assert_eq!(
+            login_entry()?.unwrap(),
+            env::current_exe()?.to_string_lossy()
+        );
+        set_startup(false)?;
+        assert!(!startup()?);
+        assert_eq!(
+            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, run_key()) },
+            ERROR_SUCCESS
+        );
+        Ok(())
+    }
 }

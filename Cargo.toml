@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "delete-newline-editor"
-version = "4.0.3"
+version = "4.0.4"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -22,7 +22,7 @@ async-channel = "2"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console",
-    "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell"
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell"
 ] }
 
 [build-dependencies]

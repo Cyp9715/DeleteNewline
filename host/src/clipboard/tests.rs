@@ -124,7 +124,7 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
     c.clear();
     let a = request(c.current(), "|");
     let old = a.guard.id;
-    let old_output = prepare("first\nselection".into(), &a.profile, false, |_| Ok(()));
+    let old_output = prepare("first\nselection".into(), &a.profile, false);
     c.clear();
     let latest = c.current();
     c.editor = Some(request(latest, " "));
@@ -138,7 +138,7 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
     );
     let b = c.take_editor_request(latest).unwrap();
     assert!(c.take_editor_request(latest).is_none());
-    let result = prepare("second\nselection".into(), &b.profile, false, |_| Ok(())).unwrap();
+    let result = prepare("second\nselection".into(), &b.profile, false).unwrap();
     assert_eq!(value(result.text.as_ref().unwrap()), "second selection");
     c.clear();
     assert!(
@@ -151,7 +151,7 @@ fn superseded_jobs_and_out_of_order_editor_replies_cannot_cross_profiles() {
 }
 
 #[test]
-fn starter_joins_store_paragraphs_in_selection_and_native_copy_buffers() {
+fn starter_joins_store_paragraphs_in_editor_and_native_copy_buffers() {
     let profile = crate::data::Settings::default().starter();
     for gap in [
         "\n\n",
@@ -164,11 +164,7 @@ fn starter_joins_store_paragraphs_in_selection_and_native_copy_buffers() {
     ] {
         let original = format!("바로 붙여넣을 수 있습니다.{gap}기본 제공되는 delete-newline");
         for copied in [false, true] {
-            let result = prepare(original.clone(), &profile, copied, |source| {
-                assert_eq!(source, original);
-                Ok(())
-            })
-            .unwrap();
+            let result = prepare(original.clone(), &profile, copied).unwrap();
             assert_eq!(result.status, Outcome::Changed);
             assert_eq!(
                 value(result.text.as_ref().unwrap()),
@@ -187,40 +183,71 @@ fn transformations_preserve_unicode_and_can_copy_unchanged_or_empty_results() {
         ("\r\n", "", "", Outcome::Changed),
     ] {
         let r = request(1, replace);
-        let p = prepare(input.into(), &r.profile, false, |v| {
-            assert_eq!(v, input);
-            Ok(())
-        })
-        .unwrap();
+        let p = prepare(input.into(), &r.profile, false).unwrap();
         assert_eq!(p.status, outcome);
         assert_eq!(value(p.text.as_ref().unwrap()), expected);
     }
 }
 
 #[test]
+fn notification_compares_the_original_with_the_final_chain_output() {
+    let rule = |pattern: &str, replacement: &str| Rule {
+        pattern: pattern.into(),
+        replacement: replacement.into(),
+    };
+    for (rules, expected, status) in [
+        ([rule("X", "Y"), rule("A", "B")], "B", Outcome::Changed),
+        ([rule("A", "B"), rule("B", "C")], "C", Outcome::Changed),
+        ([rule("A", "B"), rule("B", "A")], "A", Outcome::Unchanged),
+        ([rule("A", "A"), rule("X", "Y")], "A", Outcome::Unchanged),
+        ([rule("A", "B"), rule("B", "")], "", Outcome::Changed),
+    ] {
+        let mut profile = Profile::new("Chain");
+        profile.regex_chain.items = rules.into();
+        for copied in [false, true] {
+            let result = prepare("A".into(), &profile, copied).unwrap();
+            assert_eq!(result.status, status);
+            if copied && status == Outcome::Unchanged {
+                assert!(result.text.is_none());
+            } else {
+                assert_eq!(value(result.text.as_ref().unwrap()), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn browser_paragraphs_are_transformed_from_the_native_copy() {
+    let profile = crate::data::Settings::default().starter();
+    let original = "exit code.\r\nPlatform and development\r\n\r\nAudioFlip.slnx.\r\n\r\nInstall";
+    let result = prepare(original.into(), &profile, true).unwrap();
+    assert_eq!(result.status, Outcome::Changed);
+    assert_eq!(
+        value(result.text.as_ref().unwrap()),
+        "exit code. Platform and development AudioFlip.slnx. Install"
+    );
+}
+
+#[test]
 fn unchanged_native_copy_retains_the_apps_other_clipboard_formats() {
     let r = request(1, " ");
-    let same = prepare("plain".into(), &r.profile, true, |_| Ok(())).unwrap();
+    let same = prepare("plain".into(), &r.profile, true).unwrap();
     assert_eq!(same.status, Outcome::Unchanged);
     assert!(same.text.is_none());
-    let changed = prepare("first\r\nsecond".into(), &r.profile, true, |_| Ok(())).unwrap();
+    let changed = prepare("first\r\nsecond".into(), &r.profile, true).unwrap();
     assert_eq!(changed.status, Outcome::Changed);
     assert_eq!(value(changed.text.as_ref().unwrap()), "first second");
 }
 
 #[test]
-fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
+fn empty_or_invalid_input_never_yields_a_publishable_buffer() {
     let mut p = Profile::new("Test");
     assert_eq!(
-        prepare(String::new(), &p, false, |_| panic!()).err(),
+        prepare(String::new(), &p, false).err(),
         Some(Outcome::Empty)
     );
     assert_eq!(
-        prepare("text".into(), &p, false, |_| Err(Outcome::Cancelled)).err(),
-        Some(Outcome::Cancelled)
-    );
-    assert_eq!(
-        prepare("a\0b".into(), &p, false, |_| panic!()).err(),
+        prepare("a\0b".into(), &p, false).err(),
         Some(Outcome::WriteFailed)
     );
     p.regex_chain.items.push(Rule {
@@ -228,13 +255,13 @@ fn empty_invalid_or_changed_selection_never_yields_a_publishable_buffer() {
         replacement: String::new(),
     });
     assert_eq!(
-        prepare("text".into(), &p, false, |_| panic!()).err(),
+        prepare("text".into(), &p, false).err(),
         Some(Outcome::Failed)
     );
 }
 
 #[test]
-fn shortcut_notifications_match_winui_327_in_both_languages() {
+fn shortcut_notifications_describe_the_result_in_both_languages() {
     let mut profile = Profile::new("A & B");
     profile.hotkey = crate::keys::Key {
         modifiers: 2,
@@ -257,13 +284,13 @@ fn shortcut_notifications_match_winui_327_in_both_languages() {
             true,
             Outcome::Unchanged,
             "텍스트 변경되지 않음",
-            "복사된 텍스트에 대해 일치하는 규칙을 찾지 못했습니다. 텍스트가 클립보드에 그대로 복사됩니다.",
+            "변환 결과가 원문과 같아 그대로 복사했습니다.",
         ),
         (
             false,
             Outcome::Unchanged,
             "Text Not Modified",
-            "No matching rules found for the copied text. The text is copied to the clipboard unchanged.",
+            "The result matches the original text. The original was copied to the clipboard.",
         ),
         (
             true,
@@ -304,7 +331,6 @@ fn every_hotkey_outcome_has_a_korean_and_an_english_toast() {
         Empty,
         Unavailable,
         Protected,
-        Multiple,
         TooLarge,
         Busy,
         Cancelled,

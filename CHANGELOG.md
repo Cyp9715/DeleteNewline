@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.4 — 2026-12-20
+
+- Shortcuts now use Ctrl+C to capture selected text, preserving line breaks as copied by the source app.
+- Settings are grouped by purpose. Choose Off, Silent (default), or With sound for shortcut notifications in Settings or the tray menu.
+- The title bar follows the selected theme.
+- New installations start with Windows and use Korean for South Korea or English elsewhere, based on the Windows region.
+
 ## 4.0.3 — 2026-12-20
 
 - Fixed an intermittent issue where moving the mouse during a hotkey operation could leave the selected text unchanged.

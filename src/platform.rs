@@ -30,6 +30,36 @@ fn hwnd(window: &Window) -> Option<HWND> {
     }
 }
 
+fn colorref(rgb: u32) -> u32 {
+    // GPUI uses 0xRRGGBB, Win32 COLORREF uses 0x00BBGGRR.
+    let [_, r, g, b] = rgb.to_be_bytes();
+    u32::from_le_bytes([r, g, b, 0])
+}
+
+pub fn titlebar(window: &Window, dark: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    };
+    let Some(h) = hwnd(window) else { return };
+    let (bg, ink) = crate::view::surface_colors(dark);
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+        (DWMWA_CAPTION_COLOR, colorref(bg)),
+        (DWMWA_TEXT_COLOR, colorref(ink)),
+    ] {
+        // SAFETY: the editor HWND is live. DWM reads a four-byte BOOL or
+        // COLORREF synchronously. Unsupported attributes keep native defaults.
+        unsafe {
+            DwmSetWindowAttribute(
+                h,
+                attribute as u32,
+                std::ptr::from_ref(&value).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
 // The tray host releases GPUI when the editor closes. Keep placement local
 // to this installation/data directory and out of exported regex settings.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -434,6 +464,15 @@ fn virtual_key(key: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_caption_colors_follow_the_editor_and_use_win32_channel_order() {
+        assert_eq!(colorref(0x123456), 0x563412);
+        let (bg, ink) = crate::view::surface_colors(false);
+        assert!(bg > ink);
+        let (bg, ink) = crate::view::surface_colors(true);
+        assert!(bg < ink);
+    }
 
     #[test]
     fn thumb_owns_only_its_pixels_on_the_matching_window() {

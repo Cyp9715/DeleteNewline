@@ -1,6 +1,6 @@
 //! Desktop notifications belong to Windows. The editor keeps its own inline
 //! validation and recovery controls. No additional window or timer is needed.
-use crate::os;
+use crate::{data::NotificationMode, os};
 use windows::{
     Data::Xml::Dom::XmlDocument,
     UI::Notifications::{ToastNotification, ToastNotificationManager},
@@ -31,7 +31,7 @@ fn text(raw: &str) -> HSTRING {
 }
 
 impl Notice<'_> {
-    fn build(&self) -> Result<ToastNotification> {
+    fn build(&self, mode: NotificationMode) -> Result<ToastNotification> {
         let (title, detail) = match *self {
             Self::App(message) => ("Delete Newline", message),
             Self::Shortcut { title, detail } => (title, detail),
@@ -42,6 +42,12 @@ impl Notice<'_> {
         // Write literal text, never interpolate user data into the markup.
         lines.Item(0)?.SetInnerText(&text(title))?;
         lines.Item(1)?.SetInnerText(&text(detail))?;
+        // Critical app warnings still appear in Off mode, always silently.
+        if mode != NotificationMode::Sound {
+            let audio = xml.CreateElement(h!("audio"))?;
+            audio.SetAttribute(h!("silent"), h!("true"))?;
+            xml.DocumentElement()?.AppendChild(&audio)?;
+        }
         let toast = ToastNotification::CreateToastNotification(&xml)?;
         if matches!(self, Self::Shortcut { .. }) {
             // Repeated shortcuts replace the previous result, not app warnings.
@@ -50,7 +56,7 @@ impl Notice<'_> {
         Ok(toast)
     }
 
-    pub fn show(&self) -> Result<()> {
+    pub fn show(&self, mode: NotificationMode) -> Result<()> {
         let notifier = if os::packaged() {
             ToastNotificationManager::CreateToastNotifier()?
         } else {
@@ -58,7 +64,7 @@ impl Notice<'_> {
         };
         // A new MSI identity can return ERROR_NOT_FOUND from Setting() until
         // the first Show(). Windows applies the user's policy during delivery.
-        notifier.Show(&self.build()?)
+        notifier.Show(&self.build(mode)?)
     }
 }
 
@@ -82,7 +88,8 @@ mod tests {
         let result = (|| {
             let title = "변환했습니다";
             let detail = "A & B </text><audio/> 😀\0 · Alt+F1";
-            let toast = Notice::Shortcut { title, detail }.build()?;
+            let shortcut = Notice::Shortcut { title, detail };
+            let toast = shortcut.build(NotificationMode::Sound)?;
             let xml = toast.Content()?;
             let lines = xml.GetElementsByTagName(h!("text"))?;
             assert_eq!(lines.Length()?, 2);
@@ -93,7 +100,23 @@ mod tests {
             );
             assert_eq!(xml.GetElementsByTagName(h!("audio"))?.Length()?, 0);
             assert_eq!(toast.Tag()?.to_string_lossy(), "shortcut");
-            assert!(Notice::App("Problem").build()?.Tag()?.is_empty());
+            let warning = Notice::App("Problem");
+            assert!(warning.build(NotificationMode::Sound)?.Tag()?.is_empty());
+            for (notice, mode) in [
+                (&shortcut, NotificationMode::Silent),
+                (&warning, NotificationMode::Silent),
+                (&warning, NotificationMode::Off),
+            ] {
+                let muted = notice.build(mode)?;
+                let xml = muted.Content()?;
+                assert_eq!(xml.GetElementsByTagName(h!("text"))?.Length()?, 2);
+                assert_eq!(xml.GetElementsByTagName(h!("audio"))?.Length()?, 1);
+                assert_eq!(
+                    xml.SelectNodes(h!("/toast/audio[@silent='true']"))?
+                        .Length()?,
+                    1
+                );
+            }
             assert_eq!(
                 text(&"😀".repeat(4096)).to_string_lossy().chars().count(),
                 256

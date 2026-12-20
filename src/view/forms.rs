@@ -237,7 +237,7 @@ impl Editor {
     }
 
     fn switch(&self, key: &'static str, on: bool, c: Palette, cx: &mut Cx) -> Stateful<Div> {
-        row()
+        let toggle = row()
             .id(key)
             .w(px(40.))
             .h(px(21.))
@@ -247,13 +247,17 @@ impl Editor {
             .border_1()
             .border_color(if on { c.primary } else { c.muted })
             .when(on, |x| x.justify_end().bg(c.primary))
-            .cursor_pointer()
             .child(
                 div()
                     .size(px(13.))
                     .rounded_full()
                     .bg(if on { c.panel } else { c.muted }),
-            )
+            );
+        if key == "StartOnTray" && !self.settings.startup {
+            return toggle.cursor_default();
+        }
+        toggle
+            .cursor_pointer()
             .on_click(cx.listener(move |s, _, w, cx| {
                 if key == "McpEnabled" && !on {
                     let text = s.port.read(cx).value();
@@ -271,11 +275,11 @@ impl Editor {
     fn pref(
         &self,
         name: &'static str,
-        desc: &'static str,
+        desc: Option<&'static str>,
         right: impl IntoElement,
         c: Palette,
     ) -> Div {
-        card(c).child(
+        card(c).py(px(10.)).min_h(px(54.)).justify_center().child(
             row()
                 .gap(px(20.))
                 .child(
@@ -284,7 +288,7 @@ impl Editor {
                         .min_w_0()
                         .gap(px(3.))
                         .child(name)
-                        .child(hint(desc, c)),
+                        .children(desc.map(|text| hint(text, c).whitespace_normal())),
                 )
                 .child(right),
         )
@@ -298,7 +302,12 @@ impl Editor {
         c: Palette,
         cx: &mut Cx,
     ) -> Div {
-        let mut group = row().gap(px(2.)).rounded(px(5.)).bg(c.bg).p(px(2.));
+        let mut group = row()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .rounded(px(5.))
+            .bg(c.bg)
+            .p(px(2.));
         for &(value, caption) in options {
             group = group.child(
                 button(value, c)
@@ -407,30 +416,55 @@ impl Editor {
             .max_w(px(800.))
             .flex_shrink_0()
             .gap(px(5.))
+            .child(section(self.l("General", "일반")))
             .child(self.pref(
                 self.l("Run at startup", "Windows 시작 시 실행"),
-                self.l(
-                    "Start the application when you sign in to Windows.",
-                    "Windows에 로그인할 때 자동으로 애플리케이션을 시작합니다.",
-                ),
+                None,
                 self.switch("StartupTask", o.startup, c, cx),
                 c,
             ))
+            .child(
+                self.pref(
+                    self.l("Start in the tray", "트레이에서 시작"),
+                    Some(if o.startup {
+                        self.l(
+                            "Keep the editor closed when you sign in.",
+                            "로그인할 때 편집기를 열지 않고 트레이에서 시작합니다.",
+                        )
+                    } else {
+                        self.l(
+                            "Turn on Run at startup to use this option.",
+                            "Windows 시작 시 실행을 켜면 사용할 수 있습니다.",
+                        )
+                    }),
+                    self.switch("StartOnTray", o.tray, c, cx),
+                    c,
+                )
+                .when(!o.startup, |x| x.opacity(0.55)),
+            )
             .child(self.pref(
-                self.l("Start in the tray", "트레이에서 시작"),
-                self.l(
-                    "Keep the editor closed at sign-in. Opening the app from Start always shows it.",
-                    "로그인할 때 트레이에서 시작합니다. 시작 메뉴에서 열면 편집기가 표시됩니다.",
+                self.l("Shortcut notifications", "단축키 알림"),
+                Some(self.l(
+                    "Show shortcut results in Windows notifications.",
+                    "단축키 실행 결과를 Windows 알림으로 표시합니다.",
+                )),
+                self.options(
+                    "NotificationMode",
+                    &[
+                        ("Off", self.l("Off", "끔")),
+                        ("Silent", self.l("Silent", "알림만")),
+                        ("Sound", self.l("With sound", "소리 포함")),
+                    ],
+                    &o.notification_mode,
+                    c,
+                    cx,
                 ),
-                self.switch("StartOnTray", o.tray, c, cx),
                 c,
             ))
+            .child(section(self.l("Appearance", "화면")).mt(px(14.)))
             .child(self.pref(
                 self.l("Theme", "테마"),
-                self.l(
-                    "Change the appearance of the application.",
-                    "애플리케이션의 테마를 변경합니다.",
-                ),
+                None,
                 self.options(
                     "Theme",
                     &[
@@ -446,10 +480,7 @@ impl Editor {
             ))
             .child(self.pref(
                 self.l("Language", "언어"),
-                self.l(
-                    "Change the display language.",
-                    "애플리케이션 표시 언어를 변경합니다.",
-                ),
+                None,
                 self.options(
                     "Language",
                     &[("ko-KR", "한국어"), ("en-US", "English")],
@@ -460,31 +491,27 @@ impl Editor {
                 c,
             ))
             .child(self.pref(
-                self.l("Notifications", "알림"),
-                self.l(
-                    "Show shortcut results in Windows notifications.",
-                    "단축키 실행 결과를 Windows 알림으로 표시합니다.",
-                ),
-                self.switch("Notification", o.notify, c, cx),
-                c,
-            ))
-            .child(self.pref(
                 self.l("Always on top", "항상 위에"),
-                self.l(
-                    "Keep this window above other windows.",
-                    "애플리케이션 창을 다른 창들 위에 유지합니다.",
-                ),
+                None,
                 self.switch("TopMost", o.top, c, cx),
                 c,
             ))
+            .child(section(self.l("AI agents", "AI 에이전트")).mt(px(14.)))
             .child(
-                card(c).gap(px(10.)).child(heading)
-                    .child(endpoint("text-url", self.l("Text only", "텍스트 전용"), format!("{url}/text"), cx))
-                    .child(endpoint("url", self.l("Full access", "전체 기능"), url, cx))
+                card(c)
+                    .gap(px(10.))
+                    .child(heading)
+                    .child(endpoint(
+                        "text-url",
+                        self.l("Text only", "텍스트 전용"),
+                        format!("{url}/text"),
+                        cx,
+                    ))
+                    .child(endpoint("url", self.l("Full access", "전체 기능"), url, cx)),
             )
+            .child(section(self.l("Data management", "데이터 관리")).mt(px(14.)))
             .child(
                 row()
-                    .mt(px(15.))
                     .gap(px(10.))
                     .child(
                         button("import", c)

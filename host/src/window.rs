@@ -2,7 +2,7 @@
 //! messages are reposted so a nested Win32 call cannot re-enter the catalog.
 use crate::messages::{Formatted, Text};
 use crate::{
-    data::{Profile, Settings},
+    data::{NotificationMode, Profile, Settings},
     keys::Key,
     os::wide,
 };
@@ -65,6 +65,89 @@ impl Drop for Instance {
         }
     }
 }
+
+pub enum TrayAction {
+    Open,
+    Notifications(NotificationMode),
+    ToggleMcp,
+    Exit,
+}
+
+const NOTIFICATION_ITEMS: [(NotificationMode, &str, &str); 3] = [
+    (NotificationMode::Off, "Off", "끔"),
+    (NotificationMode::Silent, "Silent", "알림만"),
+    (NotificationMode::Sound, "With sound", "소리 포함"),
+];
+const FIRST_NOTIFICATION_ID: usize = 5;
+
+impl TrayAction {
+    fn from_id(id: usize) -> Option<Self> {
+        match id {
+            1 => Some(Self::Open),
+            3 => Some(Self::ToggleMcp),
+            4 => Some(Self::Exit),
+            _ => NOTIFICATION_ITEMS
+                .get(id.checked_sub(FIRST_NOTIFICATION_ID)?)
+                .map(|item| Self::Notifications(item.0)),
+        }
+    }
+}
+
+struct Popup(HMENU);
+impl Drop for Popup {
+    fn drop(&mut self) {
+        unsafe { DestroyMenu(self.0) };
+    }
+}
+impl Popup {
+    fn new() -> Option<Self> {
+        let handle = unsafe { CreatePopupMenu() };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+    fn append(&self, flags: MENU_ITEM_FLAGS, id: usize, text: &str) -> Option<()> {
+        (unsafe { AppendMenuW(self.0, flags, id, wide(text).as_ptr()) } != 0).then_some(())
+    }
+    fn tray(s: &Settings) -> Option<Self> {
+        let menu = Self::new()?;
+        menu.append(0, 1, s.l("Open", "열기"))?;
+        let notifications = Self::new()?;
+        let mode = s.notification_mode();
+        for (index, (_, en, ko)) in NOTIFICATION_ITEMS.into_iter().enumerate() {
+            notifications.append(0, FIRST_NOTIFICATION_ID + index, s.l(en, ko))?;
+        }
+        let selected = NOTIFICATION_ITEMS.iter().position(|item| item.0 == mode)?;
+        if unsafe {
+            CheckMenuRadioItem(
+                notifications.0,
+                0,
+                NOTIFICATION_ITEMS.len() as u32 - 1,
+                selected as u32,
+                MF_BYPOSITION,
+            )
+        } == 0
+        {
+            return None;
+        }
+        menu.append(
+            MF_POPUP,
+            notifications.0 as usize,
+            s.l("Notifications", "알림"),
+        )?;
+        // After a successful MF_POPUP append, DestroyMenu on the parent
+        // releases the submenu too, including on a later construction error.
+        std::mem::forget(notifications);
+        let checked = if s.mcp_enabled() { MF_CHECKED } else { 0 };
+        menu.append(checked, 3, s.l("MCP server", "MCP 서버"))?;
+        menu.append(MF_SEPARATOR, 0, "")?;
+        menu.append(0, 4, s.l("Exit", "종료"))?;
+        Some(menu)
+    }
+}
+
 pub struct Window {
     pub hwnd: HWND,
     _instance: Instance,
@@ -226,27 +309,16 @@ impl Window {
             Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
         }
     }
-    pub fn menu(&self, s: &Settings) -> i32 {
+    pub fn menu(&self, s: &Settings) -> Option<TrayAction> {
+        let menu = Popup::tray(s)?;
         unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return 0;
-            }
-            let check = |on| if on { MF_CHECKED } else { 0 };
-            for (id, flags, text) in [
-                (1, 0, s.l("Open", "열기")),
-                (2, check(s.notification), s.l("Notifications", "알림")),
-                (3, check(s.mcp_enabled()), s.l("MCP server", "MCP 서버")),
-                (0, MF_SEPARATOR, ""),
-                (4, 0, s.l("Exit", "종료")),
-            ] {
-                AppendMenuW(menu, flags, id, wide(text).as_ptr());
-            }
             let mut p = POINT::default();
-            GetCursorPos(&mut p);
+            if GetCursorPos(&mut p) == 0 {
+                return None;
+            }
             SetForegroundWindow(self.hwnd);
             let action = TrackPopupMenu(
-                menu,
+                menu.0,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
                 p.x,
                 p.y,
@@ -254,9 +326,8 @@ impl Window {
                 self.hwnd,
                 null(),
             );
-            DestroyMenu(menu);
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
-            action
+            TrayAction::from_id(action as usize)
         }
     }
     pub fn recover_later(&self) {
@@ -352,5 +423,62 @@ impl Drop for Window {
             Shell_NotifyIconW(NIM_DELETE, &self.data());
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_notification_submenu_selects_one_mode_in_either_language() {
+        // Inspect the actual HMENUs without displaying or activating a window.
+        for (language, labels) in [
+            ("ko-KR", ["끔", "알림만", "소리 포함"]),
+            ("en-US", ["Off", "Silent", "With sound"]),
+        ] {
+            let mut s = Settings {
+                language: language.into(),
+                ..Default::default()
+            };
+            let modes = [
+                NotificationMode::Off,
+                NotificationMode::Silent,
+                NotificationMode::Sound,
+            ];
+            for chosen in modes {
+                s.set_notification_mode(chosen);
+                let menu = Popup::tray(&s).unwrap();
+                unsafe {
+                    let sub = GetSubMenu(menu.0, 1);
+                    assert_eq!(GetMenuItemCount(sub), 3);
+                    for (index, mode) in modes.into_iter().enumerate() {
+                        let mut label = [0u16; 32];
+                        let length = GetMenuStringW(
+                            sub,
+                            index as u32,
+                            label.as_mut_ptr(),
+                            label.len() as i32,
+                            MF_BYPOSITION,
+                        );
+                        assert_eq!(
+                            String::from_utf16_lossy(&label[..length as usize]),
+                            labels[index]
+                        );
+                        let id = GetMenuItemID(sub, index as i32);
+                        assert!(
+                            matches!(TrayAction::from_id(id as usize), Some(TrayAction::Notifications(m)) if m == mode)
+                        );
+                        assert_eq!(
+                            GetMenuState(sub, id, MF_BYCOMMAND) & MF_CHECKED != 0,
+                            chosen == mode
+                        );
+                    }
+                    drop(menu);
+                    assert_eq!(IsMenu(sub), 0);
+                }
+            }
+        }
+        assert!(TrayAction::from_id(0).is_none());
     }
 }

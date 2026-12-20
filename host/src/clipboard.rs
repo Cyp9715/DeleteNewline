@@ -1,6 +1,6 @@
 //! One hotkey, one profile, one source. Only the host message thread can
 //! publish a result. There is no persistent clipboard listener.
-mod fallback;
+mod native;
 use crate::{
     data::Profile,
     desktop::{Bus, Event},
@@ -8,8 +8,8 @@ use crate::{
     engine,
     latest::Latest,
     messages::Text,
-    selection::{Selection, Target},
 };
+use native::Target;
 use serde_json::json;
 use std::{
     borrow::Cow,
@@ -41,7 +41,6 @@ pub enum Outcome {
     Empty,
     Unavailable,
     Protected,
-    Multiple,
     TooLarge,
     Busy,
     Cancelled,
@@ -60,7 +59,6 @@ impl Outcome {
                 "이 앱에서 선택한 텍스트를 읽을 수 없습니다",
             ),
             Self::Protected => ("Protected field", "보호된 입력란은 변환할 수 없습니다"),
-            Self::Multiple => ("Select a single range", "한 구간만 선택하세요"),
             Self::TooLarge => ("Selection too large", "선택한 텍스트가 너무 큽니다"),
             Self::Busy => ("Clipboard is busy", "다른 앱이 클립보드를 사용 중입니다"),
             Self::Cancelled => (
@@ -77,7 +75,7 @@ impl Outcome {
     }
 
     pub fn detail(self, profile: &Profile, ko: bool) -> Cow<'static, str> {
-        // Match the WinUI 3.2.7 system notifications, including unnamed profiles.
+        // Keep the WinUI shortcut description, including unnamed profiles.
         match self {
             Self::Changed => {
                 let name = &profile.regex_name;
@@ -91,8 +89,8 @@ impl Outcome {
                 .into()
             }
             Self::Unchanged => Text(
-                "No matching rules found for the copied text. The text is copied to the clipboard unchanged.",
-                "복사된 텍스트에 대해 일치하는 규칙을 찾지 못했습니다. 텍스트가 클립보드에 그대로 복사됩니다.",
+                "The result matches the original text. The original was copied to the clipboard.",
+                "변환 결과가 원문과 같아 그대로 복사했습니다.",
             )
             .get(ko)
             .into(),
@@ -234,17 +232,13 @@ pub struct Completion {
     result: Result<Output, Outcome>,
 }
 
-fn prepare(
-    original: String,
-    profile: &Profile,
-    already_copied: bool,
-    confirm: impl FnOnce(&str) -> Result<(), Outcome>,
-) -> Result<Output, Outcome> {
+fn prepare(original: String, profile: &Profile, already_copied: bool) -> Result<Output, Outcome> {
     if original.is_empty() {
         return Err(Outcome::Empty);
     }
     let output =
         engine::transform(original.clone(), profile.rules()).map_err(|_| Outcome::Failed)?;
+    // A later rule can undo an earlier one. Only the final text matters.
     let status = if output == original {
         Outcome::Unchanged
     } else {
@@ -257,7 +251,6 @@ fn prepare(
     } else {
         Some(Allocation::text(&output)?)
     };
-    confirm(&original)?;
     Ok(Output { text, status })
 }
 
@@ -265,26 +258,13 @@ impl Job {
     fn run(self, generation: &AtomicU64) -> Completion {
         let mut req = self.request;
         let result = req.guard.validate().and_then(|()| {
+            // Our editor supplies its selection over IPC. For every external
+            // app use the same text and line boundaries as a manual Ctrl+C.
             if let Some(text) = self.editor_text {
-                return prepare(text, &req.profile, false, |_| Ok(()));
+                return prepare(text, &req.profile, false);
             }
-            match Selection::read(req.guard.target) {
-                Ok((original, selection)) => {
-                    req.guard.validate()?;
-                    prepare(original, &req.profile, false, |text| {
-                        req.guard.validate()?;
-                        selection.confirm(text)
-                    })
-                }
-                // Only the initial read can request Copy. Never retry a failed
-                // confirmation, protected control or multiple selection.
-                Err(reason @ (Outcome::Unavailable | Outcome::Empty)) => {
-                    let text =
-                        fallback::copy(&mut req.guard, req.profile.hotkey, generation, reason)?;
-                    prepare(text, &req.profile, true, |_| req.guard.validate())
-                }
-                Err(error) => Err(error),
-            }
+            let text = native::copy(&mut req.guard, req.profile.hotkey, generation)?;
+            prepare(text, &req.profile, true)
         });
         Completion {
             request: req,
