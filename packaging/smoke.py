@@ -54,7 +54,7 @@ def transport(port):
 
     version = rpc(port, "initialize", {"protocolVersion": "unknown"})
     assert version["protocolVersion"] == "2025-11-25"
-    assert version["serverInfo"]["version"].startswith("4.0.2")
+    assert version["serverInfo"]["version"].startswith("4.0.3")
     assert call(b"{", status=400)["error"]["code"] == -32700
     assert call(encoded({"jsonrpc": "2.0", "method": "notifications/initialized"}), status=202) is None
     call(None, status=405, method="GET")

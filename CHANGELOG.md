@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.3 — 2026-12-20
+
+- Keep hotkey transformations working when the mouse moves while an app copies selected text.
+- Prevent a second copy of the same selection from overwriting the result. Preserve separate **Ctrl+C** copies.
+
 ## 4.0.2 — 2026-12-20
 
 - Press **Ctrl+F** to find profiles and groups by name. Going back restores your search and scroll position.

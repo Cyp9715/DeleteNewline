@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT},
     System::{DataExchange::*, Memory::*, SystemInformation::GetTickCount},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -20,6 +20,9 @@ use windows_sys::Win32::{
 const RELEASE_LIMIT: Duration = Duration::from_millis(1200);
 const COPY_LIMIT: Duration = Duration::from_millis(900);
 const POLL: Duration = Duration::from_millis(8);
+// Some apps publish plain text first and rich formats a frame or two later.
+// This delay applies only to the Ctrl+C fallback, never to direct selections.
+const COPY_SETTLE: Duration = Duration::from_millis(60);
 
 fn window_class(hwnd: HWND) -> Result<String, Outcome> {
     let mut name = [0u16; 128];
@@ -63,6 +66,34 @@ fn last_input() -> Option<u32> {
         dwTime: 0,
     };
     (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
+// GetLastInputInfo includes pointer motion. Only excuse a changed tick if
+// Windows has a matching movement record, not simply because little time
+// elapsed. The cursor may already have advanced by the time we query it.
+fn mouse_motion(stamp: u32) -> bool {
+    let mut pos = POINT::default();
+    if unsafe { GetPhysicalCursorPos(&mut pos) } == 0 {
+        return false;
+    }
+    // Display coordinates in the mouse history are unsigned 16-bit values,
+    // including on monitors to the left of the primary display.
+    let point = MOUSEMOVEPOINT {
+        x: pos.x & 0xffff,
+        y: pos.y & 0xffff,
+        ..Default::default()
+    };
+    let mut history = [MOUSEMOVEPOINT::default(); 16];
+    let n = unsafe {
+        GetMouseMovePointsEx(
+            size_of::<MOUSEMOVEPOINT>() as u32,
+            &point,
+            history.as_mut_ptr(),
+            history.len() as i32,
+            GMMP_USE_DISPLAY_POINTS,
+        )
+    };
+    n > 0 && history[..n as usize].iter().any(|p| p.time == stamp)
 }
 
 fn send_copy(time: u32, mut send: impl FnMut(&[INPUT]) -> u32) -> Result<(), Outcome> {
@@ -150,15 +181,17 @@ struct Pending {
     focus_pid: u32,
 }
 impl Pending {
-    fn check(
+    fn same_input(&self, last: Option<u32>, motion: impl FnOnce(u32) -> bool) -> bool {
+        last.is_some_and(|stamp| stamp == self.sent || stamp == self.after_send || motion(stamp))
+    }
+
+    fn check_source(
         &self,
         now: Instant,
-        last: Option<u32>,
         owner: Option<u32>,
         target: Target,
     ) -> Result<(), Outcome> {
         if now.duration_since(self.started) >= COPY_LIMIT
-            || !matches!(last, Some(stamp) if stamp == self.sent || stamp == self.after_send)
             || !(owner == Some(target.pid) || owner == Some(self.focus_pid))
         {
             return Err(Outcome::Cancelled);
@@ -166,13 +199,83 @@ impl Pending {
         Ok(())
     }
 
-    fn verify(&self, target: Target) -> Result<(), Outcome> {
-        self.check(
-            Instant::now(),
-            last_input(),
-            process(unsafe { GetClipboardOwner() }),
-            target,
-        )
+    fn verify_input(&self) -> Result<(), Outcome> {
+        // Check while waiting, too. A later mouse move must not make an
+        // intervening Ctrl+C or a new selection eligible again.
+        let pressed = copy_keys_active(true);
+        if pressed || !self.same_input(last_input(), mouse_motion) {
+            return Err(Outcome::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+fn copy_keys_active(include_recent: bool) -> bool {
+    // A complete second shortcut may fall within the same Windows tick.
+    // A positive transition bit can veto it, but a zero bit proves nothing:
+    // retain the independent input, focus, owner, text and sequence checks.
+    let mut active = false;
+    for key in [VK_CONTROL, VK_C, VK_INSERT, VK_LBUTTON, VK_RBUTTON] {
+        let state = unsafe { GetAsyncKeyState(i32::from(key)) };
+        active |= state < 0 || (include_recent && state & 1 != 0);
+    }
+    active
+}
+
+struct FirstCopy {
+    owner: HWND,
+    text: String,
+    version: u32,
+}
+
+impl FirstCopy {
+    fn confirm(&self, owner: HWND, text: &str, same_input: bool) -> Result<(), Outcome> {
+        if !same_input || owner != self.owner || text != self.text {
+            return Err(Outcome::Cancelled);
+        }
+        Ok(())
+    }
+
+    // Never keep the clipboard locked while waiting. Once a valid reply
+    // arrives, pressing Ctrl in preparation for paste cannot invalidate it.
+    // New input does, however, rule out adopting any subsequent write.
+    fn settle(
+        self,
+        pending: &Pending,
+        guard: &mut Guard,
+        current: impl Fn() -> Result<(), Outcome>,
+    ) -> Result<String, Outcome> {
+        let received = Instant::now();
+        let mut same_input = true;
+        loop {
+            thread::sleep(POLL);
+            current()?;
+            same_input = same_input && pending.verify_input().is_ok();
+            if received.elapsed() < COPY_SETTLE {
+                continue;
+            }
+            if sequence() == self.version {
+                guard.version = self.version;
+                break;
+            }
+            if !same_input || pending.started.elapsed() >= COPY_LIMIT {
+                return Err(Outcome::Cancelled);
+            }
+            let Some(lock) = Open::acquire(null_mut()) else {
+                continue;
+            };
+            let owner = unsafe { GetClipboardOwner() };
+            if owner != self.owner {
+                return Err(Outcome::Cancelled);
+            }
+            pending.check_source(Instant::now(), process(owner), guard.target)?;
+            let (text, version) = snapshot(sequence, || read_text(&lock))?;
+            self.confirm(owner, &text, pending.verify_input().is_ok())?;
+            guard.version = version;
+            break;
+        }
+        guard.validate()?;
+        Ok(self.text)
     }
 }
 
@@ -196,8 +299,9 @@ pub(super) fn copy(
         check(target.focus)?;
     }
     let focus_pid = process(target.focus as HWND).ok_or(Outcome::Cancelled)?;
+    let id = guard.id;
     let current = || {
-        if generation.load(Ordering::Acquire) != guard.id {
+        if generation.load(Ordering::Acquire) != id || Target::current() != Some(target) {
             return Err(Outcome::Cancelled);
         }
         Ok(())
@@ -238,6 +342,8 @@ pub(super) fn copy(
             size_of::<INPUT>() as i32,
         )
     })?;
+    // Establish a baseline after our own key batch.
+    copy_keys_active(false);
     // Windows can record the input on the next tick, or finish processing
     // the batch after SendInput returns. Never widen this to a time range.
     let pending = Pending {
@@ -248,26 +354,27 @@ pub(super) fn copy(
     };
     loop {
         current()?;
-        if Target::current() != Some(target) {
-            return Err(Outcome::Cancelled);
-        }
-        let elapsed = pending.started.elapsed();
-        if elapsed >= COPY_LIMIT {
+        if pending.started.elapsed() >= COPY_LIMIT {
             return Err(reason);
         }
-        // Only the first new clipboard transaction is eligible. The source
-        // can own it through a hidden window, including an embedded renderer.
-        if sequence() != guard.version {
-            pending.verify(target)?;
-            if let Some(lock) = Open::acquire(null_mut()) {
-                pending.verify(target)?;
-                let (text, version) = snapshot(sequence, || read_text(&lock))?;
-                pending.verify(target)?;
-                current()?;
-                guard.version = version;
-                guard.validate()?;
-                return Ok(text);
+        pending.verify_input()?;
+        // Ownership is only meaningful once the writer has closed the
+        // clipboard. A renderer may have a hidden window in the focus PID.
+        if sequence() != guard.version
+            && let Some(lock) = Open::acquire(null_mut())
+        {
+            let owner = unsafe { GetClipboardOwner() };
+            pending.check_source(Instant::now(), process(owner), target)?;
+            let (text, version) = snapshot(sequence, || read_text(&lock))?;
+            drop(lock);
+            pending.verify_input()?;
+            current()?;
+            return FirstCopy {
+                owner,
+                text,
+                version,
             }
+            .settle(&pending, guard, current);
         }
         thread::sleep(POLL);
     }
@@ -292,28 +399,48 @@ mod tests {
             focus_pid: 13,
         };
         for stamp in [100, 115] {
-            for source in [12, 13] {
-                assert_eq!(
-                    pending.check(now, Some(stamp), Some(source), target),
-                    Ok(())
-                );
-            }
+            assert!(pending.same_input(Some(stamp), |_| false));
+        }
+        for source in [12, 13] {
+            assert_eq!(pending.check_source(now, Some(source), target), Ok(()));
         }
         // A later Ctrl+C in the same app, an unrelated owner and a late
         // notification must all leave the new clipboard alone.
-        for (stamp, source, at) in [
-            (Some(116), Some(12), now),
-            (Some(107), Some(12), now),
-            (None, Some(13), now),
-            (Some(100), Some(14), now),
-            (Some(115), None, now),
-            (Some(100), Some(12), now + COPY_LIMIT),
-        ] {
+        for stamp in [Some(116), Some(107), None] {
+            assert!(!pending.same_input(stamp, |_| false));
+        }
+        assert!(pending.same_input(Some(131), |stamp| stamp == 131));
+        assert!(!pending.same_input(Some(132), |stamp| stamp == 131));
+        assert!(!pending.same_input(None, |_| true));
+        for (source, at) in [(Some(14), now), (None, now), (Some(12), now + COPY_LIMIT)] {
             assert_eq!(
-                pending.check(at, stamp, source, target),
+                pending.check_source(at, source, target),
                 Err(Outcome::Cancelled)
             );
         }
+    }
+
+    #[test]
+    fn a_rich_copy_can_only_republish_the_exact_original_from_the_same_window() {
+        let owner = std::ptr::without_provenance_mut(10);
+        let copy = FirstCopy {
+            owner,
+            text: "제목\n- 링크\n- 목록".into(),
+            version: 17,
+        };
+        assert_eq!(copy.confirm(owner, &copy.text, true), Ok(()));
+        assert_eq!(
+            copy.confirm(owner, &copy.text, false),
+            Err(Outcome::Cancelled)
+        );
+        assert_eq!(
+            copy.confirm(owner, "다른\n원문", true),
+            Err(Outcome::Cancelled)
+        );
+        assert_eq!(
+            copy.confirm(null_mut(), &copy.text, true),
+            Err(Outcome::Cancelled)
+        );
     }
 
     #[test]
